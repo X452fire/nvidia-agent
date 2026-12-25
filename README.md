@@ -28,15 +28,16 @@ python -m venv .venv
 The app opens in its own window (http://127.0.0.1:8792) and stops when you close it. Get a key at https://build.nvidia.com and paste it in Settings.
 
 ## Screen control
-Off until you switch it on in Settings, under Screen control: *look* (pictures and button names of a window) or *control* (also click, type and open apps).
+Off until you switch it on in Settings, under Screen control: *look* (it sees your screen and can bring windows to the front) or *control* (also click, type and open apps).
 
 - In Manual mode it asks before it sends, buys, deletes or installs something, and before clicks it cannot name. **In Auto mode it asks nothing**, so choose Manual if you want to check risky clicks.
 - In both modes it never types passwords or card details and cannot use terminals, Windows security prompts or this app itself.
 - Ctrl+Alt+Pause, Ctrl+Alt+Esc or the red Stop button ends it at once. Your own mouse or keyboard pauses it; it goes on 3 seconds after you stop, or when you press Resume, with a fresh look at the screen.
 - Messages you send while it works go into the running task, and the newest one counts.
 - While it works, a white glow lies along the edges of the screen. It is not in your own screenshots. It can be switched off in Settings.
-- The window it works in, its texts and the titles of your other windows are sent to NVIDIA.
-- **It is new and makes mistakes.** The real mouse and keyboard were tested on one PC, in a test window and in Notepad, and with a real model only once. Watch it, and keep important windows closed. Details: [docs/screen-control.md](docs/screen-control.md).
+- It sees and uses your real screen, never a view of its own. "Switch to my Chrome window" brings the real window to the front.
+- **Pictures of your whole screen, with everything that shows on it**, the texts of the window in front and the titles of your other windows are sent to NVIDIA. Only password managers, password fields of the window in front and apps on your own blocked list are black in the pictures.
+- **It is new and makes mistakes.** The real mouse and keyboard were tested on one PC, in a test window, in Notepad and for switching to Chrome, and with a real model only a few times. Watch it, and keep important windows closed. Details: [docs/screen-control.md](docs/screen-control.md).
 
 ## Voice
 Off until you switch it on in Settings, under Voice. Then a microphone button appears next to the message box.

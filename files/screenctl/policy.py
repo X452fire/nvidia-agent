@@ -8,7 +8,7 @@ import brain, files
 from . import inputs
 
 ACTIONS = ('click', 'double_click', 'triple_click', 'right_click', 'middle_click', 'move', 'type', 'key', 'hold_key', 'scroll', 'drag', 'wait', 'zoom', 'element_click', 'element_type', 'switch_window', 'open_app', 'open_url')
-LOOK = ('zoom', 'wait', 'switch_window')  # all that Look mode can do; there switch_window only looks at another window
+LOOK = ('zoom', 'wait', 'switch_window')  # all that Look mode can do
 NOT_FIELDS = ('Button', 'SplitButton', 'MenuItem', 'CheckBox', 'RadioButton', 'Hyperlink', 'TabItem')  # typing there would press them first
 CLICKS = ('click', 'double_click', 'triple_click', 'right_click', 'middle_click', 'element_click')
 KEYED, GOES = ('key', 'hold_key'), ('switch_window', 'open_app', 'open_url')
@@ -19,6 +19,7 @@ OWN_TITLE = 'Nvidia Orchestration Room'   # the title of this app's page: the Al
 BLOCKED_PROCESSES = frozenset('''aldra.exe aldra-backend.exe claude.exe windowsterminal.exe wt.exe cmd.exe powershell.exe powershell_ise.exe pwsh.exe conhost.exe
     openconsole.exe wsl.exe bash.exe mintty.exe git-bash.exe taskmgr.exe regedit.exe mmc.exe consent.exe credentialuibroker.exe logonui.exe lockapp.exe
     securityhealthui.exe 1password.exe bitwarden.exe keepass.exe keepassxc.exe lastpass.exe dashlane.exe'''.split())
+VAULTS = {'1password.exe', 'bitwarden.exe', 'keepass.exe', 'keepassxc.exe', 'lastpass.exe', 'dashlane.exe'}  # never in a picture either
 SECURE_PROCESSES = {'consent.exe', 'credentialuibroker.exe', 'logonui.exe', 'lockapp.exe'}
 SECURE_TITLES = re.compile(r'user account control|windows security|\bsign[ -]?in\b|\blog[ -]?in\b', re.I)
 SHIELD_TITLES = re.compile(r'^(user account control|windows security)\b', re.I)
@@ -78,7 +79,7 @@ class Action:
                 'triple_click': 'Triple-click ' + what, 'middle_click': 'Middle-click ' + what, 'move': 'Move the mouse to ' + what, 'hold_key': 'Hold ' + self.keys, 'open_url': 'Open the page ' + self.text,
                 'type': 'Type "%s"' % self.text, 'element_type': 'Type "%s" into %s' % (self.text, what), 'key': 'Press ' + self.keys + (' %d times' % self.repeat if self.repeat > 1 else ''),
                 'scroll': 'Scroll %s' % ('up' if self.dy < 0 else 'down' if self.dy else 'sideways'), 'drag': 'Drag with the mouse', 'wait': 'Wait',
-                'zoom': 'Look closer', 'switch_window': 'Switch to window %s' % self.window, 'open_app': 'Open the app "%s"' % self.text}[self.type]
+                'zoom': 'Look closer', 'switch_window': 'Bring window %s to the front' % ('"%s"' % self.text[:80] if self.window is None else self.window), 'open_app': 'Open the app "%s"' % self.text}[self.type]
 
 
 @dataclass
@@ -136,7 +137,7 @@ def parse(given, elements):
     if a.type in KEYED: a.keys = '+'.join(inputs.combo(a.keys))
     if a.type == 'key' and a.repeat > 1 and (a.keys in ASK_KEYS or a.keys.startswith('alt+')): raise ValueError('%s cannot be repeated' % a.keys)
     if a.type == 'open_url': a.text = address(a.text)
-    if a.type == 'switch_window' and a.window is None: raise ValueError('switch_window needs the number of a window')
+    if a.type == 'switch_window' and a.window is None and not a.text.strip(): raise ValueError('switch_window needs the number of a window, or part of its title')
     if a.type == 'zoom':
         a.region = [number(v) for v in given['region']] if isinstance(given.get('region'), list) and len(given['region']) == 4 else None
         if not a.region or None in a.region or a.region[2] - a.region[0] < 4 or a.region[3] - a.region[1] < 4: raise ValueError('zoom needs region [x0, y0, x1, y1]')
@@ -176,6 +177,20 @@ def blocked(w, more=frozenset()):
     if w.process in more: return w.process + ' is on your list of blocked apps'
     if w.process == 'explorer.exe' and RUN_BOX.match(w.title): return "Windows' Run window is always off limits"
     return ''
+
+
+def hidden(w, more=frozenset()):
+    """Windows that are black in every picture: password managers and the apps on the user's own list."""
+    return w.process in VAULTS or w.process in more
+
+
+def find(words, windows):
+    """The windows meant by these words, best first: the whole title, the program, such as chrome, or part of the title."""
+    q = ' '.join(words.lower().split())
+    for fits in (lambda w: w.title.lower() == q, lambda w: w.process.rsplit('.', 1)[0] == q.replace(' ', ''), lambda w: q in w.title.lower(), lambda w: w.process and w.process.rsplit('.', 1)[0] in q.split()):
+        got = [w for w in windows if q and fits(w)]
+        if got: return got
+    return []
 
 
 def shield(w):

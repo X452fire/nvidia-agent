@@ -2,14 +2,14 @@
 
 ## How it works
 1. The brain gets one extra tool, `use_computer(goal)`, only while Settings, Screen control is not off. Sub-agents never get it.
-2. The screen agent (`files/screenctl/agent.py`) looks at one window: numbered items from UI Automation, texts and, when NVIDIA accepts it,
-   a picture with the same numbers. It answers with up to 6 actions, the app checks each one, does it, waits until the screen is calm, looks again.
+2. The screen agent (`files/screenctl/agent.py`) looks at the real screen: the numbered items (UI Automation) and texts of the window in front and, when NVIDIA accepts it,
+   a picture of the whole screen with the same numbers. It answers with up to 6 actions, the app checks each one, does it, waits until the screen is calm, looks again.
 3. Every action passes `policy.check`, and every key and click checks once more that the expected window is in front.
 
 | Setting | What the AI can do |
 |---|---|
 | off (default) | nothing; the brain does not even know the tool |
-| look | picture and items of a window, zoom, look at another open window |
+| look | picture of the screen and items of the window in front, zoom, bring another open window to the front |
 | control | also move, click (left, right, middle, double, triple, with keys held), type, press and hold keys, scroll, drag, switch window, open an app or a web address |
 
 **Always refused:** this app, terminals, Task Manager, registry editor, password managers, Windows security prompts, sign-in windows,
@@ -17,6 +17,22 @@ password fields, one-time codes, card numbers, the Windows key, Ctrl+Alt+Del, wi
 **Asks first in Manual mode:** send, buy, pay, delete, install, sign out and similar buttons, Enter in chats and mail, Save As windows, places it cannot name.
 **Stops it:** Ctrl+Alt+Pause, Ctrl+Alt+Esc, the red Stop buttons, switching it off, 25 steps, 300 s, going round in circles, two denials.
 Your own mouse or keyboard pauses it. Everything is logged in `%LOCALAPPDATA%\NvidiaAgent\screen-audit.jsonl` (5 MB at most, then one older file).
+
+## Only the real screen
+The agent has no view of its own. It sees what you see and works in the window that is really in front.
+- **Pictures** are taken from the live desktop, one per screen. x and y belong to the screen with the window in front; the others are only to look at, and to
+  work there it brings a window on that screen to the front. Covered and minimised windows are in no picture.
+- **switch_window** takes the number from the list of open windows, or words: the whole title, the program (chrome), or part of the title. The window really
+  comes to the front, minimised ones are opened. If Windows refuses, it tries again with the input of the window in front attached, then by minimising and opening
+  it. It then asks Windows what is in front, and says so if it did not work. In look mode it waits while you use the mouse or keyboard.
+- **This app in front**: the agent is told so. It does not work in a window behind it; it has to bring one to the front first. After Allow or Resume on this page,
+  the window it was working in comes to the front again.
+- **Clicks** only land in the window in front, not in another window that lies over that place.
+- **What NVIDIA gets**: everything that shows on your screens, also other windows, this app and notifications. Black in the pictures: password managers, apps on
+  your blocked list, and password fields of the window in front. Password fields in other windows that show are not covered.
+
+Until 25 December the agent photographed single windows, also covered ones, and in look mode switched only that view. "Switch to Chrome" could then end with
+"already in front" while this app was. That code is gone, and a test looks out for it.
 
 ## When you step in
 - **Your mouse or keyboard** (`takeover.py`, Windows Raw Input): it stops at once, also in the middle of typing or dragging, and lets go of every key and
@@ -56,6 +72,16 @@ Clicks go through, it never gets the keyboard, and it is not in Alt+Tab. It fade
 - Games in exclusive full screen can hide it.
 
 `tests/glow_real.py` shows the real glow for a few seconds and checks all this against Windows; run it by hand.
+
+## Tested on the real desktop (25 December 2026)
+`tests/hands_real.py chrome` and `mine`. A test window with this app's title lay in front; what counts is what Windows reports, not the app.
+
+| What | Result |
+|---|---|
+| The user's own Chrome, by name and by number | in front both times; nothing pressed or typed in it; prepared replies instead of a model |
+| A new Chrome window: by name, minimised, in look mode | in front 3 of 3 |
+| The next look | the whole screen, 2560x1600, the same as a picture taken another way, with Chrome in front |
+| Nemotron 3.5 Super: "Switch to my Chrome window.", and with a question about the page | in front 2 of 2, answer right, 12 s and 9 s. Own test window; NVIDIA refused the pictures, so it used the item list |
 
 ## Tested with real input (25 December 2026)
 `tests/hands_real.py`, 2560x1600 at 125%, prepared replies instead of a model. Only the scratch window (`tests/scratch_window.cs`) and an own Notepad tab could be reached. It was run with the version this one is made from; the screen control code is the same.
@@ -115,5 +141,5 @@ saw it on the next look and started again.
 - Pictures with a real model: NVIDIA's content check for pictures was down on every try (24 and 25 December 2026). The agent then works from the item list alone,
   so programs that list no items cannot be used until pictures work again.
 - Real models with real input in anything but the scratch window.
-- The glow on more than one real screen (only with stand-ins).
+- The glow, the pictures and switching windows on more than one real screen (only with stand-ins).
 - Other screens, other scaling (this PC: one screen, 2560x1600 at 125%).

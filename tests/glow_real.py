@@ -26,7 +26,7 @@ r=[win._rect(h) for h in s]; ck('exactly along the edges, in real pixels',min(x[
 ck('visible, on top, click-through, no keyboard, no taskbar',all(u.IsWindowVisible(h) and u.GetWindowLongW(h,-20)&G.STYLE==G.STYLE for h in s)); ck('Windows leaves it out of pictures',all(e.unseen for e in G.GLOW.edges.values()))
 ck('the window in front is still in front',u.GetForegroundWindow()==front); hit=[real.user32.WindowFromPoint(W.POINT(x,y)) for x,y in ((W_//2,1),(1,H_//2),(W_-2,H_//2),(W_//2,H_-2),(3,3))]; ck('at the edge Windows finds the window below, so clicks go there',not set(hit)&set(s),hit)
 ck('it is no window for the screen agent',{h for h,_ in others}=={w.hwnd for w in win.windows()} or not set(s)&{w.hwnd for w in win.windows()}); now=edge(); ck('a real picture of the edge does not show it',np.abs(now-before).mean()<12 and (now.min(axis=2)>=250).mean()<.9 or (before.min(axis=2)>=250).mean()>.9,(np.abs(now-before).mean(),(now.min(axis=2)>=250).mean()))
-f=win.foreground(); fr=capture.grab(f) if f and not f.small else None; ck('the picture for the model is not blacked out',fr is None or not capture.empty(fr.img))
+fr=capture.desktop(capture.monitors()[0]); ck('the picture for the model is not blacked out',bool(fr) and not capture.empty(fr.img))
 for h in s: u.SetWindowDisplayAffinity.argtypes=[W.HWND,W.DWORD]
 # made visible for pictures, to prove that it is really drawn
 real_aff=G.user32.SetWindowDisplayAffinity; G.GLOW.close(); ck('close: gone at once',not strips(me)); g=G.GLOW=capture.glow.GLOW=G.Glow(); keep=G.UNSEEN; G.UNSEEN=0

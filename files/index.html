@@ -340,8 +340,8 @@
   </section>
   <section id="scBox">
     <h3>Screen control</h3>
-    <p>Off by default. The AI works in one window at a time. A picture of that window, the names of its buttons, its texts and the titles of your other windows are sent to NVIDIA. It can never use this app, terminals, Task Manager or Windows security prompts. Passwords are never typed.</p>
-    <div class="row"><label for="scMode">The AI may</label><select id="scMode"><option value="off">do nothing on the screen (off)</option><option value="look">only look at windows</option><option value="control">look, click and type</option></select></div>
+    <p>Off by default. The AI sees your real screen and works in the window in front. <b>Pictures of your whole screen, with everything that shows on it</b>, the names of the buttons and texts of the window in front, and the titles of your other windows are sent to NVIDIA. Password managers, password fields of the window in front and apps on your blocked list are black in the pictures. It can never use this app, terminals, Task Manager or Windows security prompts. Passwords are never typed.</p>
+    <div class="row"><label for="scMode">The AI may</label><select id="scMode"><option value="off">do nothing on the screen (off)</option><option value="look">only look, and bring windows to the front</option><option value="control">look, click and type</option></select></div>
     <div class="ask" id="scSure" role="group" aria-label="Turn on control" hidden>
       <h3>Let the AI click and type in your apps?</h3>
       <p>It asks before it sends, buys, deletes, installs or closes something, and before clicks it cannot name. It can still make mistakes, and text on a page could try to mislead it. To stop it at any time, press Ctrl+Alt+Pause or Ctrl+Alt+Esc, or use the red Stop button.</p>
@@ -471,7 +471,7 @@ function card(s) {
   p.more.type = 'button';
   p.more.onclick = () => { p.more.textContent = c.classList.toggle('open') ? 'Show less' : 'Show all'; };
   top.append(p.dot, p.name, p.tag, p.state);
-  p.shot.alt = 'The window the AI is looking at'; p.shot.hidden = p.stop.hidden = true; p.stop.type = 'button'; p.stop.onclick = stopScreen;
+  p.shot.alt = 'The screen the AI is looking at'; p.shot.hidden = p.stop.hidden = true; p.stop.type = 'button'; p.stop.onclick = stopScreen;
   c.append(top, p.model, p.task, p.count, p.note, p.shot, p.stop, p.log, p.out, p.more);
   const data = { output: '' };
   const put = (e, t) => { if (e.textContent !== t) e.textContent = t; e.hidden = !t; };

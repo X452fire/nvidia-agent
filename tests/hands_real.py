@@ -1,6 +1,6 @@
 # The REAL mouse and keyboard on the real screen, through the whole screen agent, with prepared replies instead of a model: nothing goes to NVIDIA.
 # Run by hand, only after telling the user: hands_real.py <part> <empty folder> <scratch_window.cs compiled as ScratchTest.exe>. Not part of runall.sh.
-# Parts: looks (no input), window (every kind of input), user (interruptions, stop key), drags (interrupted six times), notepad. Input can only reach the scratch window, or Notepad in the last part.
+# Parts: looks (no input), window (every kind of input), user (interruptions, stop key), drags (interrupted six times), notepad, chrome (the user's own Chrome window comes to the front, nothing is pressed in it), mine (a new Chrome window with a profile of its own). Input can only reach the scratch window, or Notepad in the last part.
 import ctypes,json,os,re,subprocess,sys,threading,time
 sys.dont_write_bytecode=True; HERE=os.path.dirname(os.path.abspath(__file__)); FILES=os.path.join(os.path.dirname(HERE),'files') if os.path.basename(HERE)=='tests' else HERE; sys.path.insert(0,FILES)
 from screenctl import dpi; dpi.make_aware()
@@ -9,8 +9,8 @@ from screenctl import agent,audit,capture,clip,glow as G,inputs,kill,policy,real
 PART,OUT,EXE=sys.argv[1:4]; REP=open(os.path.join(OUT,PART+'.txt'),'w',encoding='utf8'); say=lambda *a:print(*a,file=REP,flush=True)
 def ck(n,ok,info=''): say('PASS' if ok else 'FAIL',n,'' if ok else info)
 audit.PATH=os.path.join(OUT,PART+'-audit.jsonl'); agent.auto=lambda:True
-MAY={'notepad.exe'} if PART=='notepad' else {'scratchtest.exe'}; rule=policy.blocked
-policy.blocked=lambda w,more=frozenset():rule(w,more) or ('' if w.process in MAY else 'it is not part of this test')  # asked before every single key and click
+MAY={'notepad.exe'} if PART=='notepad' else {'scratchtest.exe','chrome.exe'} if PART in ('chrome','mine','model2') else {'scratchtest.exe'}; PIDS=set(); rule=policy.blocked  # PIDS: when filled, only these programs
+policy.blocked=lambda w,more=frozenset():rule(w,more) or ('' if w.process in MAY and (not PIDS or w.pid in PIDS) else 'it is not part of this test')  # asked before every single key and click
 SC.SETTINGS.update(SC.DEFAULTS,mode='control',steps=60,seconds=300); S=SC.SCREEN[0]=real.Screen(); u=win.user32
 SPENT={}  # where the time goes: {part: [calls, seconds]}
 def timed(owner,name):
@@ -55,7 +55,7 @@ def results(n): return re.search(r'Last results: (.*)',LOOKS[n][1])[1] if len(LO
 def pause(): return [json.loads(l) for l in open(audit.PATH,encoding='utf8')] if os.path.exists(audit.PATH) else []
 say('screens',G.screens(),'python',sys.version.split()[0]); start=S.front()
 if PART!='notepad':
-    LOG=os.path.join(OUT,PART+'-window.log'); open(LOG,'w').close(); P=subprocess.Popen([EXE,LOG]); lines=lambda:[l.split('\t',1)[1] for l in open(LOG,encoding='utf8').read().splitlines()]
+    LOG=os.path.join(OUT,PART+'-window.log'); open(LOG,'w').close(); P=subprocess.Popen([EXE,LOG]); lines=lambda:[l.rstrip('\r\n').split('\t',1)[1] for l in open(LOG,encoding='utf8') if l.endswith('\n') and '\t' in l]  # not a line that is still being written
     WIN=lambda:next((w for w in win.windows() if w.pid==P.pid),None); until(WIN); until(lambda:lines()); S.activate(WIN()); time.sleep(.3)
     say('window',WIN(),lines()[0]); BX,BY=map(int,lines()[0].split()[1:3])
 def at(x,y):
@@ -122,6 +122,38 @@ def user():
     except agent.Halted: over=time.time(); a=typed(n); ck('Ctrl+Alt+Pause ends the task in the middle of typing',len(a)<40 and over-T[0]<.6,(len(a),over-T[0])); ck('and the glow is gone',until(lambda:not strips(),1),strips()); say('  stopped %.2f s after the key'%(over-T[0]))
     time.sleep(.4); ck('no key or button is left pressed',not any(u.GetAsyncKeyState(v)&0x8000 for v in (1,2,4,16,17,18,91)))
     g=lines()[n:]; ck('no letter is sent after the stop key',not [l for l in g[g.index('key Pause, Control, Alt'):] if l.startswith('key ')][1:],g[-6:])
+def as_app():
+    """The test window stands in for this app: it gets its title and lies in front, over everything that is behind it."""
+    u.MoveWindow(WIN().hwnd,0,0,2400,1400,True); win.user32.SetWindowTextW(win.W.HWND(WIN().hwnd),policy.OWN_TITLE); S.activate(WIN()); time.sleep(.4)
+def differs(a,b): x=[i.convert('L').resize((320,200)).tobytes() for i in (a,b)]; return sum(abs(p-q)>24 for p,q in zip(*x))/len(x[0])
+def switching(which,wanted,goal):
+    """Asks for the window and checks with Windows itself, not with the app, what is on the real screen."""
+    from PIL import ImageGrab
+    seen=[]
+    def step(act):
+        def f(look): t=agent.CURRENT[0]; seen.append((look,t.frame.img.copy(),ImageGrab.grab(all_screens=True).convert('RGB'),u.GetForegroundWindow())); return act
+        return f
+    before=len(pause()); r=play(step({'action':'switch_window',**which}),step(None)); a,b=seen[0],seen[1]; w=wanted(); on=[win.at(w.rect[0]+(w.rect[2]-w.rect[0])*i//6,w.rect[1]+(w.rect[3]-w.rect[1])*k//6) for i in range(1,6) for k in range(1,6)]; mine=sum(bool(q) and q.pid==w.pid for q in on)
+    ck(goal+': the first look says that this app is in front','window of this app itself' in a[0] and 'Window in front' not in a[0],a[0][:200]); ck(goal+': the request is done',"is in front on the user's screen now" in results(1),results(1))
+    ck(goal+': Windows says it is the window in front',b[3]==w.hwnd,(b[3],w.hwnd)); ck(goal+': it covers its place on the desktop (%d of 25 points)'%mine,mine>=23,[q and q.process for q in on])
+    d=differs(b[1],b[2]); ck(goal+': the picture for the model is the real desktop (%.1f%% differs from a picture by another way)'%(100*d),d<.03); ck(goal+': and it is another one than before (%.0f%% changed)'%(100*differs(a[1],b[1])),differs(a[1],b[1])>.1); ck(goal+': the picture is the whole screen',b[1].size==(2560,1600),b[1].size)
+    ck(goal+': nothing was pressed or typed',{e.get('action') for e in pause()[before:] if e['event']=='done'}=={'switch_window'}); say('  whole task without a model: %.1f s'%r[3])
+def chrome():
+    w0=next((w for w in win.windows() if w.process=='chrome.exe' and w.title and not policy.own(w)),None)
+    if not w0: return ck("the user's Chrome is open",False)
+    was=w0.small; as_app(); find=lambda:win.window(w0.hwnd)
+    switching({'text':'chrome'},find,"the user's Chrome, by name"); as_app(); switching({'window':1},find,"the user's Chrome, by number")
+    if was: u.ShowWindow(w0.hwnd,6)
+def own_chrome():
+    page=os.path.join(OUT,'page.html'); open(page,'w',encoding='utf8').write('<title>Scratch page</title><body style="background:#cde;font:40px sans-serif"><h1>Scratch page</h1><p>The code word is Marigold.</p><button>Nothing</button>')
+    c=subprocess.Popen([r'C:\Program Files\Google\Chrome\Application\chrome.exe','--user-data-dir='+os.path.join(OUT,'profile'),'--no-first-run','--no-default-browser-check','--start-maximized','--new-window','file:///'+page.replace('\\','/')])
+    find=lambda:next((w for w in win.windows() if w.process=='chrome.exe' and 'Scratch page' in w.title),None); until(find,15); time.sleep(1); PIDS.update((P.pid,find().pid)); return c,find
+def mine():
+    c,find=own_chrome()
+    try:
+        as_app(); switching({'text':'my Chrome window'},find,'a new Chrome window'); u.ShowWindow(find().hwnd,6); time.sleep(.5); as_app(); switching({'text':'chrome'},find,'the same one, minimised')
+        SC.SETTINGS['mode']='look'; as_app(); time.sleep(agent.CALM); switching({'text':'chrome'},find,'in look mode')
+    finally: u.PostMessageW(win.W.HWND(find().hwnd),0x10,0,0); until(lambda:not find(),5)
 def notepad():
     path=os.path.join(OUT,'scratch note.txt'); text='This sentence was typed by the Nvidia Agent on the real screen.'; more='\n'.join('Line %d of the scratch note'%i for i in range(1,81)); mine=lambda l:any(t in l.split('\n')[0] for t in ('Untitled','scratch note','This sentence was typed'))
     was={w.hwnd for w in win.windows() if w.process=='notepad.exe'}; say('Notepad was open before:',bool(was))
@@ -135,13 +167,14 @@ def notepad():
         return {'action':'type','text':text}
     def close(look): return key('ctrl+w') if 'This sentence was typed' in look.split('\n')[0] or 'scratch note' in look.split('\n')[0] else {'action':'wait','ms':1}
     def no(look): return {'action':'element_click',**item(look,"Don't save",'Button')} if "Don't save" in look else {'action':'wait','ms':1}
+    def inside(x,y): t=agent.CURRENT[0]; return {'x':round((t.target.rect[0]+x-t.frame.origin[0])*t.part),'y':round((t.target.rect[1]+y-t.frame.origin[1])*t.part)}
     field=lambda l:{'action':'element_type',**item(l,'File name',r'(?:Edit|ComboBox)'),'text':path}
     try:
         play({'action':'open_app','text':'Notepad'},close,no)  # a tab that an earlier run left behind
         n=[l[1].split('\n')[0] for l in LOOKS]; say('  first looks:',[x[:90] for x in n])
         r=play({'action':'wait','ms':1},key('ctrl+n'),blank,safe(key('ctrl+s')),field,on('Save','element_click','Button')); say(r[0],r[1],r[3],'s'); [say('  look %d: %s | %s'%(i,l[1].split('\n')[0],results(i))) for i,l in enumerate(LOOKS)]
         until(lambda:os.path.exists(path),3); ck('Notepad: opened, typed, saved with the Save button',os.path.exists(path) and open(path,encoding='utf8').read()==text,os.path.exists(path) and open(path,encoding='utf8').read())
-        r=play(safe([key('ctrl+end'),{'action':'type','text':'\n'+more},key('ctrl+s')]),safe(key('ctrl+home')),safe(lambda l:{'action':'scroll','dy':8,'x':400,'y':300}),safe(lambda l:{'action':'drag','path':[{'x':60,'y':200},{'x':300,'y':330}]})); [say('  look %d: %s'%(i,results(i))) for i in range(len(LOOKS))]
+        r=play(safe([key('ctrl+end'),{'action':'type','text':'\n'+more},key('ctrl+s')]),safe(key('ctrl+home')),safe(lambda l:{'action':'scroll','dy':8,**inside(400,300)}),safe(lambda l:{'action':'drag','path':[inside(60,200),inside(300,330)]})); [say('  look %d: %s'%(i,results(i))) for i in range(len(LOOKS))]
         until(lambda:len(open(path,encoding='utf8').read())>1000,3); got=open(path,encoding='utf8').read().replace('\r\n','\n'); ck('eighty lines added in one go, saved with ctrl+s',got==text+'\n'+more,(len(got),got[:120])); ck('scrolled','The screen changed' in results(3),results(3)); ck('dragged over the text','The screen changed' in results(4),results(4))
         f=capture.grab(S.front()); f and f.img.save(os.path.join(OUT,'notepad.png'))
     finally:

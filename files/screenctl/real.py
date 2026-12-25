@@ -12,7 +12,7 @@ SHORT = 30  # characters that are typed key by key; longer texts are pasted
 
 class Screen:
     front, windows, locked = staticmethod(win.foreground), staticmethod(win.windows), staticmethod(win.barrier)
-    grab, glow = staticmethod(capture.grab), glow.GLOW
+    grab, desktop, monitors, glow = staticmethod(capture.grab), staticmethod(capture.desktop), staticmethod(capture.monitors), glow.GLOW
     focused, same, point = staticmethod(uia.focused), staticmethod(uia.same), staticmethod(uia.point)
     invoke = set_text = staticmethod(lambda *a: False)  # no shortcuts past the mouse and keyboard: the user sees each action, and programs react as usual
     move, click, scroll, key, hold, held, cursor = (staticmethod(f) for f in (inputs.glide, inputs.click, inputs.scroll, inputs.key, inputs.hold, inputs.held, inputs.cursor))
@@ -46,16 +46,17 @@ class Screen:
     at = staticmethod(win.at)
 
     def activate(self, w):
-        """Brings a window to the front. True when it is there."""
-        if w.small: user32.ShowWindow(w.hwnd, 9)
-        for attempt in range(3):
-            if user32.GetForegroundWindow() == w.hwnd: return True
-            inputs.nudge()
-            user32.SetForegroundWindow(w.hwnd)
-            for _ in range(15):
-                if user32.GetForegroundWindow() == w.hwnd: return True
-                time.sleep(.01)
-        return user32.GetForegroundWindow() == w.hwnd
+        """Brings a window to the front on the real screen. True only when Windows says it is there."""
+        if w.small:
+            user32.ShowWindow(w.hwnd, 9)
+            time.sleep(.15)
+        if win.is_front(w.hwnd): return True
+        inputs.nudge()
+        if win.bring_front(w.hwnd): return True
+        for how in (6, 9):  # Windows refused: minimising and opening it again forces it
+            user32.ShowWindow(w.hwnd, how)
+            time.sleep(.15)
+        return win.bring_front(w.hwnd)
 
     def apps(self):
         if self.names is None:

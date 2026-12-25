@@ -1,5 +1,5 @@
 """Windows itself: which windows there are, whose they are, and which one is in front."""
-import ctypes, os
+import ctypes, os, time
 from ctypes import wintypes as W
 from dataclasses import dataclass
 
@@ -17,6 +17,8 @@ for f, args, back in (
     getattr(user32, f).argtypes, getattr(user32, f).restype = args, back
 user32.WindowFromPoint.argtypes, user32.WindowFromPoint.restype = [W.POINT], W.HWND
 user32.GetAncestor.argtypes, user32.GetAncestor.restype = [W.HWND, W.UINT], W.HWND
+user32.GetWindowLongW.argtypes, user32.GetWindowLongW.restype = [W.HWND, ctypes.c_int], ctypes.c_long
+user32.AttachThreadInput.argtypes, user32.BringWindowToTop.argtypes = [W.DWORD, W.DWORD, W.BOOL], [W.HWND]
 advapi32, kernel32.GetCurrentProcess.restype = ctypes.WinDLL('advapi32', use_last_error=True), W.HANDLE
 advapi32.OpenProcessToken.argtypes, advapi32.GetTokenInformation.argtypes = [W.HANDLE, W.DWORD, ctypes.POINTER(W.HANDLE)], [W.HANDLE, ctypes.c_int, ctypes.c_void_p, W.DWORD, ctypes.POINTER(W.DWORD)]
 advapi32.GetSidSubAuthorityCount.argtypes, advapi32.GetSidSubAuthorityCount.restype = [ctypes.c_void_p], ctypes.POINTER(ctypes.c_ubyte)
@@ -104,6 +106,37 @@ def window(hwnd):
 
 def foreground(): return window(user32.GetForegroundWindow())
 def at(x, y): return window(user32.GetAncestor(user32.WindowFromPoint(W.POINT(x, y)), 2))
+
+
+def see_through(hwnd):
+    """Overlays: they may let what is behind them show, so they never count as covering it."""
+    return bool(user32.GetWindowLongW(hwnd, -20) & 0x80020)  # layered or click-through
+
+
+def is_front(hwnd):
+    """Whether this window, or a dialog that belongs to it, is the one in front on the real screen."""
+    h = user32.GetForegroundWindow()
+    return bool(h) and (h == hwnd or user32.GetAncestor(h, 3) == hwnd)
+
+
+def bring_front(hwnd):
+    """Asks Windows for it. If Windows refuses, once more with the input of the window in front attached, as the taskbar does."""
+    def there(seconds=.15):
+        end = time.monotonic() + seconds
+        while not is_front(hwnd):
+            if time.monotonic() > end: return False
+            time.sleep(.01)
+        return True
+    user32.SetForegroundWindow(hwnd)
+    if there(): return True
+    front, me = user32.GetForegroundWindow(), kernel32.GetCurrentThreadId()
+    other = user32.GetWindowThreadProcessId(front, None) if front else 0
+    if other and other != me and user32.AttachThreadInput(me, other, True):
+        try:
+            user32.BringWindowToTop(hwnd)
+            user32.SetForegroundWindow(hwnd)
+        finally: user32.AttachThreadInput(me, other, False)
+    return there()
 
 
 def _hidden(hwnd):

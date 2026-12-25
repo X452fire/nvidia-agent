@@ -15,7 +15,8 @@ WRITING, BARRIER = 3, 300        # seconds after the last key in this app's page
 NEWS = '[New message from the user while you were working]'
 DONE = ('Done', 'Pressed', 'Typed', 'Opened')
 FIELDS = ('Edit', 'Document', 'ComboBox')
-IN_WAY = 'Not done: another window is in the way.'
+SHELL = ('Progman', 'WorkerW', 'Shell_TrayWnd', 'Shell_SecondaryTrayWnd')  # the desktop and the taskbar
+IN_WAY = 'Not done: another window is in the way at that place. To work in it, bring it to the front with switch_window.'
 CURRENT, MAIL = [None], threading.Lock()  # the task that is running, for messages to it
 _POLITE = r"(?:(?:please|ok|okay|now|hey|just|can you|could you)[ ,]*)*"
 _REST = r"(?: (?:it|that|this|the|screen|task|control|controlling|clicking|typing|working|everything|mouse|right|now|please|for|a|moment|minute|second|there))*"
@@ -79,7 +80,8 @@ class Task:
         self.job, self.sid, self.goal, self.decide, self.setup, self.screen = job, sid, goal, decide, setup, screen
         self.opt = setup()
         self.steps, self.calls, self.tokens, self.guard = self.opt['steps'], 0, 0, LoopGuard()
-        self.target, self.pinned, self.frame, self.part = None, False, None, 1
+        self.target, self.frame, self.part = None, None, 1  # always the window that is really in front; the screen it is on, as last seen
+        self.monitor, self.secrets = (0, 0, 0, 0), []
         self.items, self.others, self.zoomed, self.results, self.plan, self.short = [], [], None, [], '', ''
         self.blind, self.denied, self.trusted, self.silent = False, 0, set(), False
         self.mail, self.held, self.go, self.paused = [], False, threading.Event(), False  # unread messages; the user asked for a pause; Resume; resting now
@@ -96,11 +98,17 @@ class Task:
 
     def touched(self):
         """What the user did with the mouse or keyboard since the last look, such as 'moved the mouse', or ''."""
+        if self.opt['mode'] == 'look': return ''  # looking is not in the way; see busy()
         hands, last = self.screen.hands, inputs.LAST[0]
         if hands.works: return hands.what if hands.at > self.seen else ''
         if not last: return ''
         x, y = self.screen.cursor()  # without Windows' help only the cursor tells
         return 'moved the mouse' if abs(x - last[0]) > FAR or abs(y - last[1]) > FAR else ''
+
+    def busy(self):
+        """Look mode: whether the user is using the PC right now, so that no window may jump in front of them."""
+        hands = self.screen.hands
+        return hands.works and time.monotonic() - max(hands.any, hands.at) < CALM
 
     def broke_in(self):
         """What the user did that goes before the next action, or ''."""
@@ -188,19 +196,21 @@ class Task:
     # ---------- looking ----------
     def off_limits(self, w): return policy.blocked(w, self.opt['blocked'])
 
+    def hidden(self, w): return policy.hidden(w, self.opt['blocked'])
+
     def pick(self):
-        """The window to work in: the one in front, unless that is off limits (such as this app). Then the one before it."""
+        """The window that is in front on the real screen, or None when it is not one to work in, such as this app. Never one behind it."""
         what = self.shield()
         if what: self.wait_normal(what)
         front = self.screen.front()
         if policy.secure(front):
             raise Finish('A sign-in is showing%s. The user has to handle that, and can then ask again.' % (': "%s"' % front.title[:100] if front and front.title else ''))
-        now = self.target and self.screen.refresh(self.target)
-        if self.pinned and now and not now.small: return now
-        self.pinned = False
-        if front and not self.off_limits(front) and front.cls not in ('Progman', 'WorkerW', 'Shell_TrayWnd'): return front
-        if now and not now.small and not self.off_limits(now): return now
-        return next((w for w in self.screen.windows() if not w.small and not self.off_limits(w)), None)
+        if front and policy.own(front) and self.target and self.opt['mode'] == 'control':  # the user pressed Allow or Resume here: back to the work, on the real screen
+            now = self.screen.refresh(self.target)
+            if now and not now.small and not self.off_limits(now):
+                self.let_write()
+                if self.screen.activate(now): front = self.screen.front()
+        return front if front and not self.off_limits(front) and front.cls not in SHELL else None
 
     def look(self):
         """One look at the screen: the message for the model."""
@@ -208,52 +218,69 @@ class Task:
             new = self.pick()
             seen = self.see(new)
             after = self.pick()
-            if (after and after.hwnd) == (new and new.hwnd): break  # otherwise a window, such as a dialog, came up meanwhile
+            if (after and after.hwnd) == (self.target and self.target.hwnd): break  # otherwise a window, such as a dialog, came up meanwhile
         return seen
 
+    def screens(self, w):
+        """(the screen this window is on, the other ones), each with its number."""
+        all_ = list(enumerate(self.screen.monitors(), 1))
+        r = w.rect if w and not w.small else (0, 0, 0, 0)
+        shared = lambda m: max(0, min(r[2], m[2]) - max(r[0], m[0])) * max(0, min(r[3], m[3]) - max(r[1], m[1]))
+        here = max(all_, key=lambda m: (shared(m[1]), -m[0]))
+        return here, [m for m in all_ if m != here]
+
     def see(self, new):
+        """The real screen right now: the window in front with its items, the picture of that screen, and those of the other screens."""
+        front = self.screen.front()
         fresh = not self.target or not new or new.hwnd != self.target.hwnd
         self.target = new
-        self.others = list(enumerate([w for w in self.screen.windows() if not (new and w.hwnd == new.hwnd) and w.title and not self.off_limits(w)][:15], 1))
-        if not new:
-            self.items, texts, self.frame = [], [], None
-            return self.empty()
-        for attempt in range(4):
+        self.others = list(enumerate([w for w in self.screen.windows() if not (new and w.hwnd == new.hwnd) and w.title and not self.off_limits(w)][:25], 1))
+        self.items, texts = [], []
+        for attempt in range(4 if new else 0):
             self.items, texts = self.screen.snapshot(new)
             if len(self.items) > 3 or not fresh: break
             time.sleep(0.4)  # browsers build their list only after the first question
             self.alive()
-        self.frame = self.screen.grab(new)
-        secrets = [e.rect for e in self.items if e.password]
-        picture = None
+        (number, self.monitor), more = self.screens(new or front)
+        self.frame, self.secrets = self.screen.desktop(self.monitor, self.hidden), [e.rect for e in self.items if e.password]
+        picture, rest = None, []
         if self.frame:
-            capture.mask_secrets(self.frame, secrets)
+            capture.mask_secrets(self.frame, self.secrets)
             self.part = capture.fit(self.frame)
             marked, _ = marks.draw(self.frame, self.items, self.part)
-            LIVE['shot'] = attach.as_url(marked, 520, 60)
-            blank = capture.empty(self.frame.img)
-            if not self.blind and not blank: picture = marked
+            LIVE['shot'] = attach.as_url(marked, 760, 60)
+            if not self.blind and not capture.empty(self.frame.img): picture = marked
             if self.opt['keep']: audit.keep(marked, '%s-%02d' % (self.job.id, self.calls + 1))
-            self.black = self.black + 1 if blank and not self.items else 0
+            self.black = self.black + 1 if new and not self.items and capture.empty(self.piece().img) else 0
             if self.black >= 2: raise Finish('The window only gives a black picture. Windows or the program does not allow looking at it.')
-        audit.write(self.job.id, self.calls + 1, 'look', window=new.title, process=new.process, items=len(self.items), picture=bool(picture),
-                    screen=audit.digest(self.frame.img) if self.frame else '')
-        text = describe(self.calls + 1, self.steps, new, picture.size if picture else (0, 0), self.items, texts, self.others, self.results, picture)
-        self.short = 'window "%s", %d items' % (files.redact(new.title)[:80], len(self.items))
+            for n, m in more if picture else ():
+                f = self.screen.desktop(m, self.hidden)
+                if f:
+                    capture.mask_secrets(f, self.secrets)
+                    rest.append((n, f.img))
+        audit.write(self.job.id, self.calls + 1, 'look', window=front.title if front else '', process=front.process if front else '', items=len(self.items), picture=bool(picture),
+                    monitor=number, usable=bool(new), screen=audit.digest(self.frame.img) if self.frame else '')
+        on = {w.hwnd: self.screens(w)[0][0] for _, w in self.others} if more else {}
+        text = describe(self.calls + 1, self.steps, new, picture.size if picture else (0, 0), self.items, texts, self.others, self.results, picture, self.not_usable(front), (number, 1 + len(more)), on)
+        self.short = 'window "%s", %d items' % (files.redact(new.title)[:80], len(self.items)) if new else 'no window in front that you may use'
         if not picture:
             self.zoomed = None
-            if not self.items and not texts and not self.others: raise Finish('Nothing can be read in this window: it lists no items, and no model can look at pictures right now.')
+            if new and not self.items and not texts and not self.others: raise Finish('Nothing can be read in this window: it lists no items, and no model can look at pictures right now.')
             return text
         parts = [{'type': 'text', 'text': text}, {'type': 'image_url', 'image_url': {'url': capture.to_model(picture)}}]
+        for n, im in rest: parts += [{'type': 'text', 'text': 'Screen %d, only to look at (x and y do not count here):' % n}, {'type': 'image_url', 'image_url': {'url': capture.to_model(im)}}]
         if self.zoomed: parts += [{'type': 'text', 'text': 'The part you zoomed into:'}, {'type': 'image_url', 'image_url': {'url': capture.to_model(self.zoomed)}}]
         self.zoomed = None
         return parts
 
-    def empty(self):
-        self.short = 'no window'
-        return 'Step %d of %d. No window is open that you may use.%s%s' % (
-            self.calls + 1, self.steps, ' Last results: ' + ' '.join(self.results) if self.results else '',
-            ' Windows you can switch to: ' + ', '.join('%d "%s"' % (n, w.title[:80]) for n, w in self.others) if self.others else '')
+    def piece(self):
+        """The window in the picture of the screen."""
+        return capture.part(self.frame, self.target.rect) if self.target else self.frame
+
+    def not_usable(self, front):
+        """What is in front instead of a window to work in, in words."""
+        if not front or front.cls in SHELL: return 'The desktop is in front, no window.'
+        return "In front on the user's screen is %s, which you may not use." % ('the window of this app itself' if policy.own(front) else 'a window of ' + (front.process or 'an unknown program'))
 
     def trim(self):
         """Old screens become one line. In steps, not every turn, so that NVIDIA can reuse the start of the request."""
@@ -290,8 +317,9 @@ class Task:
         if not self.bring_front(): return 'another window came to the front'
         if a.target and not self.screen.same(a.target): return 'the item moved or is gone'
         if not a.target and a.x is not None:
-            new = self.screen.grab(self.target)
-            if not new or new.origin != self.frame.origin or capture.differ(self.around(self.frame, a), self.around(new, a)) > 0.05: return 'the place on the screen looks different now'
+            new = self.screen.desktop(self.monitor, self.hidden)
+            if new: capture.mask_secrets(new, self.secrets)
+            if not new or capture.differ(self.around(self.frame, a), self.around(new, a)) > 0.05: return 'the place on the screen looks different now'
         return ''
 
     def around(self, frame, a):
@@ -306,7 +334,7 @@ class Task:
     def reaches(self, x, y):
         """A window that always stays on top could lie over the place."""
         w = self.screen.at(x, y)
-        return bool(w and w.pid == self.target.pid)
+        return bool(w and w.pid == self.target.pid and not self.off_limits(w) and w.hwnd not in [o.hwnd for _, o in self.others])
 
     def on_picture(self, points):
         """Why positions cannot be used, or ''."""
@@ -429,7 +457,10 @@ class Task:
         said = policy.check(a, Context(self.opt['mode'], self.setup()['ask'], now, self.opt['blocked'], frozenset(self.trusted), focus, auto()))
         self.log(a, 'refused' if said.kind == 'refuse' else 'check', decision=said.kind, why=said.why)
         if said.kind == 'refuse': return 'Refused: ' + said.why, False
-        if a.type in policy.GOES and said.kind == 'allow': return self.go_to(a), False
+        if a.type in policy.GOES and said.kind == 'allow':
+            text = self.go_to(a)
+            self.log(a, 'done', result=text)
+            return text, False
         if a.type not in policy.GOES:
             if self.effects.refused(self.target.hwnd, a.words()[:120]): return 'Refused: this was done twice and nothing changed. Use a different method, such as a keyboard shortcut, a menu or another item.', False
             points = a.path or ([(a.x, a.y)] if a.x is not None and not a.target else [])
@@ -476,22 +507,19 @@ class Task:
                 if self.touched(): return text
                 new = [w for w in self.screen.windows() if shown(w)]
                 if new:
-                    self.target, self.pinned = new[0], self.opt['mode'] == 'look'
-                    self.screen.activate(new[0])
+                    self.target = new[0]
+                    if not self.screen.activate(new[0]): text += ' But Windows did not bring it to the front.'
                     break
                 time.sleep(0.1)
             return text
-        w = dict(self.others).get(a.window)
+        w = dict(self.others).get(a.window) if a.window is not None else next(iter(policy.find(a.text, [w for w in self.screen.windows() if w.title and not self.off_limits(w)])), None)
         now = w and self.screen.refresh(w)
-        if not now: return 'Not done: there is no window %s.' % a.window
+        if not now: return 'Not done: there is no window %s.' % (a.window if a.window is not None else 'like "%s"' % a.text[:80])
         if self.off_limits(now): return 'Refused: this window is off limits.'
-        if self.opt['mode'] == 'look':
-            if now.small: return 'Not done: this window is minimised, so there is nothing to see. Only the user can open it.'
-            self.target, self.pinned = now, True
-            return 'Looking at it now.'
+        if self.opt['mode'] == 'look' and self.busy(): return 'Not done: the user is using the mouse or keyboard right now. Wait a moment, then try again.'
         if not self.screen.activate(now): return 'Not done: Windows did not bring it to the front.'
         self.target = now
-        return 'Done.'
+        return 'Done. "%s" is in front on the user\'s screen now.' % files.redact(now.title)[:80]
 
     def preview(self, a):
         if not self.frame or a.type in policy.GOES: return ''
@@ -514,7 +542,7 @@ class Task:
         for i, raw in enumerate(given[:BATCH]):
             try:
                 a = policy.parse(raw, self.items)
-                if not self.target and a.type not in policy.GOES + ('wait',): raise ValueError('no window is open to work in')
+                if not self.target and a.type not in policy.GOES + ('wait',): raise ValueError('the window in front is not one you may use. Bring another one to the front with switch_window first')
                 if a.type not in policy.GOES: policy.EXPECTED[0] = self.target
                 said, go_on = self.act(a, first)
                 if a.target: a.x, a.y = (a.target.rect[0] + a.target.rect[2]) // 2, (a.target.rect[1] + a.target.rect[3]) // 2  # for the loop guard
@@ -588,7 +616,7 @@ class Task:
                 if any(a.type not in ('zoom', 'wait') for a in done) and not self.broke_in() and not self.settle() and not self.job.cancel.is_set(): self.results.append('The screen is still changing.')
                 if end: self.results.append('done was not accepted yet: check the screen first.')
                 self.answer(reply, calls)
-                self.guard.record(self.plan, done, capture.thumb(self.frame) if self.frame else None)
+                self.guard.record(self.plan, done, capture.thumb(self.piece()) if self.frame else None)
                 verdict = self.guard.verdict()
                 if verdict == 'repeat': self.messages.append({'role': 'user', 'content': '[From the app: you are repeating yourself. Try another route, or call done with ok=false.]'})
                 if verdict == 'stuck':
@@ -625,7 +653,7 @@ def run(job, sid, goal, decide, setup, screen):
         return task.target.rect if task.target else ()
     try:
         with MAIL: CURRENT[0] = task
-        if task.opt['mode'] == 'control': screen.hands.start()
+        screen.hands.start()
         screen.glow.start(where)
         text, ok = task.run()
         audit.write(job.id, task.calls, 'end', result=text, ok=ok)

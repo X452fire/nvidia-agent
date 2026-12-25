@@ -1,4 +1,4 @@
-"""Screen control: an agent of its own that looks at one window at a time and, if the user allowed it, clicks and types there.
+"""Screen control: an agent of its own that looks at the user's real screen and, if the user allowed it, clicks and types there, in the window in front.
 
 Off by default. dpi, win, capture, scale, uia and marks look; glow shows it on the screen; inputs, clip and real act; effect sees whether that did anything; takeover notices the user's own hands; policy, kill, guard and audit keep it safe; agent is the loop.
 """
@@ -15,12 +15,12 @@ SCREEN = [None]  # the real screen, made when it is first needed
 _int, _str = {'type': 'integer'}, {'type': 'string'}
 _plan = {**_str, 'description': 'One sentence: what the last result shows and what you do next.'}
 _region = {'type': 'array', 'items': _int, 'description': 'zoom: [x0, y0, x1, y1] in picture coordinates'}
-_window = {**_int, 'description': 'switch_window: the number from "Other open windows"'}
+_window = {**_int, 'description': 'switch_window: the number from "Other open windows". That window comes to the front on the real screen'}
 
 
 def _actions(names, props):
     return {'type': 'array', 'description': 'Ordered list of actions.', 'items': {
-        'type': 'object', 'required': ['action'], 'properties': {'action': {**_str, 'enum': list(names)}, **props, 'window': _window, 'region': _region, 'ms': {**_int, 'description': 'wait, hold_key: milliseconds'}}}}
+        'type': 'object', 'required': ['action'], 'properties': {'action': {**_str, 'enum': list(names)}, 'text': {**_str, 'description': 'switch_window without a number: part of the title, or the program, such as chrome'}, **props, 'window': _window, 'region': _region, 'ms': {**_int, 'description': 'wait, hold_key: milliseconds'}}}}
 
 _done = {'role': 'screen', 'need': ['result'], 'title': 'Finish', 'props': {'result': _str, 'ok': {'type': 'boolean'}},
          'about': 'The task is finished, or cannot be finished. Say which, and what is on the screen now.'}
@@ -34,7 +34,7 @@ TOOLS = {  # by mode: what the screen agent can call, and nothing else
         'props': {'plan': _plan, 'actions': _actions(policy.ACTIONS, {
             'element': {**_int, 'description': 'Number printed on the picture and in the list. Use this whenever the item has one.'},
             'name': {**_str, 'description': 'With element: the name of that item exactly as in the list. The app checks that both fit.'}, 'x': _int, 'y': _int,
-            'text': {**_str, 'description': 'type, element_type: the text. element_type replaces what is in a field. open_app: the name in the Start menu. open_url: the web address'},
+            'text': {**_str, 'description': 'type, element_type: the text. element_type replaces what is in a field. open_app: the name in the Start menu. open_url: the web address. switch_window without a number: part of the title, or the program, such as chrome'},
             'by_key': {'type': 'boolean', 'description': 'type: press a key for each character instead of pasting'},
             'keys': {**_str, 'description': 'key, hold_key: for example ctrl+s, enter, tab, alt+tab. With a click: ctrl, shift or alt held down'},
             'repeat': {**_int, 'description': 'key: how many times'}, 'dx': _int, 'dy': {**_int, 'description': 'scroll: notches, negative is up'},
