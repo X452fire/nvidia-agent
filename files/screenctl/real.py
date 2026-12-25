@@ -3,7 +3,7 @@ import ctypes, logging, subprocess, time
 from ctypes import wintypes as W
 
 import attach
-from . import capture, inputs, uia, win
+from . import capture, glow, inputs, uia, win
 from .policy import BLOCKED_APPS
 
 log = logging.getLogger('room')
@@ -14,7 +14,7 @@ user32.GetAncestor.argtypes, user32.GetAncestor.restype = [W.HWND, W.UINT], W.HW
 
 class Screen:
     front, windows, locked = staticmethod(win.foreground), staticmethod(win.windows), staticmethod(win.locked)
-    grab = staticmethod(capture.grab)
+    grab, glow = staticmethod(capture.grab), glow.GLOW
     focused, same, invoke, set_text = staticmethod(uia.focused), staticmethod(uia.same), staticmethod(uia.invoke), staticmethod(uia.set_text)
     click, drag, scroll, type_text, key, cursor = (staticmethod(f) for f in (inputs.click, inputs.drag, inputs.scroll, inputs.type_text, inputs.key, inputs.cursor))
     names = None  # what the Start menu can open: {name: id}

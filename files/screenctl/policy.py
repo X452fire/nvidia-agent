@@ -1,6 +1,6 @@
 """The safety rules, enforced here in code and not only asked for in the prompt. Every action passes check() before it happens,
 and every key and click passes assert_foreground_ok() while it happens."""
-import re, uuid
+import os, re, shutil, uuid
 from dataclasses import dataclass, field
 
 import brain, files
@@ -36,6 +36,11 @@ CODE = re.compile(r'\b(code|otp|2fa|verification|verify|passcode|pin|security nu
 NO_KEYS = {'ctrl+alt+delete', 'ctrl+shift+esc', 'ctrl+alt+esc', 'ctrl+esc', 'alt+esc', 'alt+space', 'shift+f10'}
 WIN_OK = {'win+up', 'win+down', 'win+left', 'win+right'}
 ASK_KEYS = {'alt+f4': 'This closes the window.', 'ctrl+w': 'This closes a tab or window.', 'ctrl+v': 'This pastes what is on your clipboard.', 'shift+insert': 'This pastes what is on your clipboard.'}
+
+# Only for Auto mode, where nobody looks at a card before the action: what a card would have caught of the hard limits.
+WARNING = re.compile(r'windows protected your pc|security warning|smart ?screen', re.I)  # Windows asks whether a program may run
+SECRET_FIELD = re.compile(r'pass ?(word|code|phrase)|card ?(number|no\b|holder)|name on card|expiry date|expiration date|mm ?/ ?yy|security code|\bcv[cv]2?\b', re.I)
+PROGRAM = re.compile(r'\.(exe|com|bat|cmd|ps1|vbs|vbe|js|jse|wsf|hta|msc|cpl|lnk|scr|msi|reg|url|pyw?)$', re.I)
 
 
 class WrongWindow(Exception):
@@ -82,6 +87,7 @@ class Context:
     blocked: frozenset = frozenset()
     trusted: frozenset = frozenset()  # apps the user allowed for this task
     focused: object = None
+    auto: bool = False       # the app's Auto mode: nothing is asked, but every limit stays
 
 
 def number(v): return v if type(v) is int else round(v) if type(v) is float else int(v) if isinstance(v, str) and re.fullmatch(r'-?\d{1,6}', v) else None
@@ -151,7 +157,37 @@ def card_number(text):
 
 
 def check(a, ctx):
-    """What may happen with one action."""
+    """What may happen with one action. In Auto mode a question becomes a yes, or a no where it kept a hard limit."""
+    d = judge(a, ctx)
+    if not ctx.auto or d.kind == 'refuse' or ctx.mode != 'control': return d
+    why = auto_limit(a, ctx)
+    return Decision('refuse', why) if why else Decision('allow', 'Auto mode. ' + d.why if d.why else '')
+
+
+def auto_limit(a, ctx):
+    w, typing = ctx.window, a.type in ('type', 'element_type')
+    if a.type in ('zoom', 'wait', 'switch_window', 'open_app'): return ''
+    if w.process == 'smartscreen.exe' or WARNING.search(w.title): return 'This is a security warning of Windows. The user has to answer it.'
+    into = a.target or (ctx.focused if typing or a.type == 'key' else None)
+    if typing and into and SECRET_FIELD.search(into.name): return 'This field is for a password or card details. The user has to type that.'
+    if w.process in RUNNERS and ('\n' in a.text if typing else a.type == 'key' and a.keys.split('+')[-1] == 'enter'):
+        if w.process != 'explorer.exe': return 'Enter starts a program here. Use open_app instead.'
+        if not into: return 'It is not clear what Enter would do here. Click on the item first.'
+        field = into.role in ('Edit', 'ComboBox') and not re.search(r'search', into.name, re.I)
+        if field and any(runs(t) for t in ([into.value + a.text] + a.text.split('\n') if typing else [into.value])): return 'This would run a command. Use open_app to start a program.'
+    return ''
+
+
+def runs(text):
+    """Whether the address bar of Explorer would start a program with this text, such as a terminal. A folder is fine."""
+    t = os.path.expandvars(text.strip())
+    if not t or os.path.isdir(t.strip('"')): return False
+    first = t[1:].split('"')[0] if t[0] == '"' else t.split()[0]
+    return any(PROGRAM.search(x) for x in (first, t)) or os.path.basename(first).lower() + '.exe' in BLOCKED_PROCESSES or bool(shutil.which(first))
+
+
+def judge(a, ctx):
+    """The rules of Manual mode."""
     w = ctx.window
     if ctx.mode not in ('look', 'control'): return Decision('refuse', 'Screen control is switched off.')
     if ctx.mode == 'look' and a.type not in LOOK: return Decision('refuse', 'Only looking is allowed. The user can allow more in Settings, under Screen control.')

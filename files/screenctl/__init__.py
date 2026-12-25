@@ -1,6 +1,6 @@
 """Screen control: an agent of its own that looks at one window at a time and, if the user allowed it, clicks and types there.
 
-Off by default. dpi, win, capture, scale, uia and marks look; inputs and real act; policy, kill, guard and audit keep it safe; agent is the loop.
+Off by default. dpi, win, capture, scale, uia and marks look; glow shows it on the screen; inputs and real act; policy, kill, guard and audit keep it safe; agent is the loop.
 """
 import os, re
 
@@ -8,7 +8,7 @@ from . import agent, audit, dpi, kill, policy
 
 MODES = ('off', 'look', 'control')
 STEPS_MOST, SECONDS_MOST = 60, 900
-DEFAULTS = {'mode': 'off', 'steps': 25, 'seconds': 300, 'ask': 'risky', 'keep': False, 'think': False, 'blocked': [], 'confirmed': False}
+DEFAULTS = {'mode': 'off', 'steps': 25, 'seconds': 300, 'ask': 'risky', 'keep': False, 'think': False, 'glow': True, 'blocked': [], 'confirmed': False}
 SETTINGS = dict(DEFAULTS)
 SCREEN = [None]  # the real screen, made when it is first needed
 
@@ -40,13 +40,13 @@ TOOLS = {  # by mode: what the screen agent can call, and nothing else
 }
 
 
-def clean(b, now):
-    """New settings from what the page sent. ValueError in words for the user. Control needs a clear yes once."""
+def clean(b, now, auto=False):
+    """New settings from what the page sent. ValueError in words for the user. Control needs a clear yes once; the app's Auto mode is one."""
     s = {**now}
     if 'mode' in b:
         if b['mode'] not in MODES: raise ValueError('Screen control must be off, look or control.')
         if b['mode'] == 'control' and not s['confirmed']:
-            if b.get('confirm') is not True: raise ValueError('Confirm first that the AI may click and type in other apps.')
+            if b.get('confirm') is not True and not auto: raise ValueError('Confirm first that the AI may click and type in other apps.')
             s['confirmed'] = True
         s['mode'] = b['mode']
     for k, most, low, name in (('steps', STEPS_MOST, 1, 'Steps'), ('seconds', SECONDS_MOST, 30, 'Seconds')):
@@ -56,7 +56,7 @@ def clean(b, now):
     if 'ask' in b:
         if b['ask'] not in ('risky', 'every'): raise ValueError('Asking must be risky or every.')
         s['ask'] = b['ask']
-    for k in ('keep', 'think'):
+    for k in ('keep', 'think', 'glow'):
         if k in b:
             if type(b[k]) is not bool: raise ValueError('This must be on or off.')
             s[k] = b[k]

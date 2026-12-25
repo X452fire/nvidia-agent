@@ -4,7 +4,7 @@ the same time, all NVIDIA-hosted.
 settings.py keeps the NVIDIA key in Windows Credential Manager and the settings, the chat and the notes in the app's own data folder (data.py).
 threads.py sorts the one long chat into hidden topics, brain.py is the Second Brain (vectors.py, branches.py), attach.py reads attached
 files, files.py holds the tools for files on this PC, the approval rules, the activity log and undo, web.py searches the web, and
-screenctl/ looks at the screen and controls it, if the user switched that on.
+screenctl/ looks at the screen and controls it, and voice/ listens and speaks, each only if the user switched that on.
 """
 import base64, hashlib, http.client, json, logging, math, os, random, re, socket, sqlite3, subprocess, threading, time
 import urllib.request, uuid, webbrowser
@@ -15,6 +15,8 @@ from urllib.parse import parse_qs, urlsplit
 
 import attach, brain, data, files, screenctl, threads, vectors, web
 from settings import FOLDER, StoreError, store
+from voice import session as talk, speech, spoken
+from voice.http2 import LinkError
 
 screenctl.dpi.make_aware()  # before any window exists: it cannot be changed later
 
@@ -143,6 +145,10 @@ class Limiter:
     def pause(self, secs):
         with self.lock: self.until = max(self.until, time.monotonic() + secs)
 
+    def count(self):
+        """Something that cannot wait, such as speech that is coming in. It takes a place all the same."""
+        with self.lock: self.calls.append(time.monotonic())
+
     def acquire(self, cancel, on_wait):
         while True:
             if cancel.is_set(): raise Stopped()
@@ -247,6 +253,7 @@ class Job:
         self.web = web.Session()  # shared with its sub-agents
         self.children, self.no_agents = [], False  # its sub-agents; whether the user stopped them
         self.no_screen = []  # filled when the user stopped screen control
+        self.voice, self.heard, self.closing, self.ids, self.saved = False, None, False, None, threading.Event()  # heard: what the user heard before they interrupted
 
     def emit(self, kind, **data):
         with self.cond:
@@ -1067,6 +1074,7 @@ def run_job(job):
         job.step('notes', role='memory', title='Second Brain', task='Look for notes that fit')
         fit = recall(job, 'notes', text or ' '.join(a['name'] for a in job.attached))
         hints += NOTES_HINT % (notes, ' These fit best:\n%s\n' % '\n'.join(fit) if fit else '')
+    if job.voice: hints += spoken.HINT
     if older: hints += TOPICS_HINT % (threads.others(threads.current()['id']) or '(none)')
     hints += SCREEN_HINT.get(screenctl.SETTINGS['mode'], '')
     if re.search(r'\bagents?\b|sub-?agent|in parallel|at the same time|at once', text, re.I): hints += AGENTS_HINT
@@ -1179,15 +1187,19 @@ def execute(job):
         state, final = 'failed', 'Something went wrong inside the app. The details are in its log.'
     for sid, s in list(job.steps.items()):
         if s['status'] in ('waiting', 'queued', 'running', 'retrying'): job.step(sid, status='stopped', note='')
-    if state != 'done' and job.changed: final += '\n\nThese file changes were already made:\n' + '\n'.join('- ' + c for c in job.changed)
+    full = None
+    with job.cond: job.closing, heard = True, job.heard
+    if heard is not None and state != 'failed': full, state, final = final if state == 'done' else '', 'done', heard or threads.UNHEARD
+    if (state != 'done' or full is not None) and job.changed: final += '\n\nThese file changes were already made:\n' + '\n'.join('- ' + c for c in job.changed)
     ids = None
-    try: ids = threads.add(job.text, final, state, {'files': job.shown} if job.shown else None, {'work': job.work()})
+    try: ids = job.ids = threads.add(job.text, final, state, {'files': job.shown} if job.shown else None, {'work': job.work(), **({'cut': True, 'full': full} if full is not None else {})})
     except sqlite3.Error as e:
         log.error('exchange not saved: %s', e)
         final += '\n\n*This exchange could not be saved.*'
     job.attached, job.read = [], []
     job.answered = True
-    job.emit('final', text=final, state=state)
+    job.emit('final', text=final, state=state, **({'cut': True, 'full': full} if full is not None else {}))
+    job.saved.set()
     try:
         if state == 'done' and ids: upkeep(job, ids)
         CACHE.save()
@@ -1211,8 +1223,11 @@ def api_attach(name, data):
     return {k: item[k] for k in ('id', 'name', 'kind', 'size', 'thumb', 'note')}
 
 
-def start_job(b):
-    text, ids = b.get('job', ''), b.get('files') or []
+def start_job(b): return {'id': launch(b.get('job', ''), b.get('files') or []).id}
+
+
+def launch(text, ids=(), voice=False):
+    ids = list(ids) if isinstance(ids, tuple) else ids
     if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids): raise ValueError('The list of files is not valid.')
     if not isinstance(text, str) or not (text.strip() or ids): raise ValueError('Write a job first.')
     if len(ids) > MAX_ATTACHED: raise ValueError('At most %d files fit in one message.' % MAX_ATTACHED)
@@ -1224,16 +1239,18 @@ def start_job(b):
         with ATTACH_LOCK:
             if any(i not in ATTACHED for i in ids): raise ValueError('An attached file is no longer available. Attach it again.')
             attached = [ATTACHED[i] for i in ids]
-        job = CURRENT[0] = Job(text.strip(), key, get_models(), attached)
+        job = Job(text.strip(), key, get_models(), attached)
+        job.voice = voice
+        CURRENT[0] = job
         with ATTACH_LOCK:
             for i in ids: ATTACHED.pop(i, None)
         threading.Thread(target=execute, args=(job,), daemon=True).start()
-    return {'id': job.id}
+    return job
 
 
 def api_state():
     job = CURRENT[0]
-    return {'has_key': bool(store('get', 'nvapi_key')), 'used': LIMIT.used(), 'limit': LIMIT.rpm, 'agents': SLOTS.limit, 'web': WEB, 'screen': screenctl.status(), 'models': get_models(),
+    return {'has_key': bool(store('get', 'nvapi_key')), 'used': LIMIT.used(), 'limit': LIMIT.rpm, 'agents': SLOTS.limit, 'web': WEB, 'screen': screenctl.status(), 'voice': api_voice()['voice'], 'models': get_models(),
             'chat': threads.page(), **api_files_state(),
             'active': {'id': job.id, 'text': job.text, 'files': job.shown} if job and not job.answered else None}
 
@@ -1272,7 +1289,7 @@ def api_web(b):
 def api_screen(b=None):
     """The settings of screen control; with a body, change them first."""
     if b is not None:
-        new = screenctl.clean(b, {k: screenctl.SETTINGS[k] for k in screenctl.DEFAULTS})
+        new = screenctl.clean(b, {k: screenctl.SETTINGS[k] for k in screenctl.DEFAULTS}, screenctl.agent.auto())
         store('set', 'screen', new)
         screenctl.SETTINGS.update(new)
     return {'screen': screenctl.status()}
@@ -1283,6 +1300,52 @@ def api_screen_stop(_):
     job = CURRENT[0]
     for c in list(job.children) if job else ():
         if c.name == SCREEN_NAME: c.stop()  # also while it still waits for a free place
+    return {'ok': True}
+
+
+class VoiceApp:
+    """What the voice may use of this app. It has no other way in: it cannot call tools or approve anything."""
+    start = staticmethod(lambda text: launch(text, voice=True))
+    current = staticmethod(lambda: CURRENT[0] if CURRENT[0] and not CURRENT[0].answered else None)
+    count = staticmethod(lambda: LIMIT.count())
+    slow_down = staticmethod(lambda: LIMIT.pause(10))
+    stop = staticmethod(lambda job: job.stop())
+
+    @staticmethod
+    def wait(cancel):
+        try: LIMIT.acquire(cancel, lambda secs: None)
+        except Stopped: raise LinkError('stopped', 1) from None
+
+    @staticmethod
+    def trim(job, heard):
+        """The user interrupted this answer: keep what they heard as the answer that the models see."""
+        with job.cond:
+            if not job.closing:
+                job.heard = heard
+                return
+        if job.saved.wait(10) and job.ids: threads.heard_only(job.ids[1], heard)
+
+
+def api_voice(b=None):
+    """The settings of the voice; with a body, change them first."""
+    if b is not None:
+        new = talk.clean(b, talk.SETTINGS)
+        store('set', 'voice', new)
+        talk.SETTINGS.update(new)
+        if not new['on'] and talk.LIVE[0]: talk.LIVE[0].end('Voice was turned off.')
+    return {'voice': {**talk.SETTINGS, 'voices': speech.VOICES, 'live': bool(talk.LIVE[0])}}
+
+
+def api_voice_start(_):
+    if not talk.SETTINGS['on']: raise ValueError('Voice is off. Turn it on in Settings.')
+    key = store('get', 'nvapi_key')
+    if not key: raise ValueError('No NVIDIA key saved. Paste it in Settings.')
+    return {'id': talk.start(VoiceApp, key).id}
+
+
+def api_voice_stop(b):
+    s = talk.live(b.get('id'))
+    if s: s.end()
     return {'ok': True}
 
 
@@ -1391,9 +1454,10 @@ def api_clear(_):
 # ---------- local web server ----------
 POSTS = {'/api/run': start_job, '/api/stop': api_stop, '/api/key': api_key, '/api/settings': api_settings, '/api/web': api_web,
          '/api/screen': api_screen, '/api/screen/stop': api_screen_stop,
+         '/api/voice': api_voice, '/api/voice/start': api_voice_start, '/api/voice/stop': api_voice_stop,
          '/api/check': api_check, '/api/note': api_note, '/api/clear': api_clear, '/api/files': api_files,
          '/api/approve': api_approve, '/api/undo': api_undo, '/api/pick': api_pick}
-CSP = ("default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src data:; "
+CSP = ("default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline' 'self'; connect-src 'self'; img-src data:; "
        "base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 
 
@@ -1444,12 +1508,22 @@ class Handler(BaseHTTPRequestHandler):
         if u.path == '/api/screen': return self.answer(api_screen)
         if u.path == '/api/screen/shot': return self.reply(200, {'shot': screenctl.agent.LIVE['shot'], 'running': screenctl.agent.LIVE['running']})
         if u.path == '/api/screen/audit': return self.reply(200, ''.join(screenctl.audit.last()).encode() or b'Nothing yet.', 'text/plain; charset=utf-8')
-        if u.path == '/api/events': return self.events(parse_qs(u.query).get('job', [''])[0])
+        if u.path == '/api/events':
+            job = CURRENT[0]
+            return self.events(job if job and job.id == parse_qs(u.query).get('job', [''])[0] else None)
+        if u.path == '/voice/mic.js':
+            with open(os.path.join(HERE, 'voice', 'mic.js'), 'rb') as f: return self.reply(200, f.read(), 'text/javascript; charset=utf-8')
+        if u.path in ('/api/voice/events', '/api/voice/clip'):
+            q = {k: v[0] for k, v in parse_qs(u.query).items()}
+            s = talk.LIVE[0] if talk.LIVE[0] and talk.LIVE[0].id == q.get('s') else None
+            if u.path == '/api/voice/events': return self.events(s)
+            return self.clip(s.clip(int(q['n'])) if s and q.get('n', '').isdigit() and len(q['n']) < 10 else None)
         self.reply(404, {'error': 'Not found.'})
 
     def do_POST(self):
         u, ctype = urlsplit(self.path), self.headers.get('Content-Type') or ''
         if self.allowed() and u.path == '/api/attach' and ctype.startswith('application/octet-stream'): return self.attach(parse_qs(u.query).get('name', ['file'])[0])
+        if self.allowed() and u.path == '/api/voice/audio' and ctype.startswith('application/octet-stream'): return self.hear({k: v[0] for k, v in parse_qs(u.query).items()})
         if not self.allowed() or not ctype.startswith('application/json'):
             size = self.headers.get('Content-Length') or ''
             if size.isdigit(): self.rfile.read(min(int(size), 65536))  # an unread body can cut the connection before the answer arrives
@@ -1475,10 +1549,38 @@ class Handler(BaseHTTPRequestHandler):
         if len(data) != int(size): return self.reply(400, {'error': 'The file did not arrive completely.'})
         self.answer(api_attach, name, data)
 
-    def events(self, job_id):
-        """Server-sent events. A reconnecting page continues after the last event it saw."""
-        job = CURRENT[0]
-        if not job or job.id != job_id: return self.reply(404, {'error': 'That job is gone.'})
+    def hear(self, q):
+        """A little sound from the microphone: raw 16-bit samples, with what the page is playing right now."""
+        size = self.headers.get('Content-Length') or ''
+        if not size.isdigit() or int(size) > 1_000_000:
+            self.close_connection = True
+            return self.reply(413, {'error': 'That is too large.'})
+        data, s = self.rfile.read(int(size)), talk.live(q.get('s'))
+        if not s: return self.reply(410, {'error': 'The voice chat has ended.'})
+        num = lambda k: int(q[k]) if q.get(k, '').isdigit() and len(q[k]) < 10 else 0
+        self.answer(lambda: s.feed(data[:len(data) // 2 * 2], num('c'), num('ms'), num('f')) or {'ok': True})
+
+    def clip(self, c):
+        """The sound of one piece of speech, sent on while it is still being made."""
+        if not c: return self.reply(404, {'error': 'That is no longer there.'})
+        self.send_response(200)
+        for k, v in (('Content-Type', 'application/octet-stream'), ('Cache-Control', 'no-store'), ('X-Content-Type-Options', 'nosniff')): self.send_header(k, v)
+        self.end_headers()
+        at = 0
+        try:
+            while True:
+                with c.cond:
+                    if at >= len(c.sound) and not c.done: c.cond.wait(1)
+                    new, done = bytes(c.sound[at:]), c.done
+                if new:
+                    self.wfile.write(new)
+                    at += len(new)
+                if c.dropped or (done and at >= len(c.sound)): return
+        except OSError: pass  # the page stopped playing it
+
+    def events(self, job):
+        """Server-sent events of a job or a voice chat. A reconnecting page continues after the last event it saw."""
+        if not job: return self.reply(404, {'error': 'That job is gone.'})
         last = self.headers.get('Last-Event-ID') or ''
         i = int(last) + 1 if last.isdigit() else 0
         self.send_response(200)
@@ -1557,6 +1659,7 @@ def main():
         saved = store('get', 'web')
         if isinstance(saved, dict): WEB.update(on=saved.get('on') is not False, max=min(web.SEARCHES_MAX, max(1, saved.get('max') or web.SEARCHES)))
         screenctl.load(store('get', 'screen'))
+        talk.load(store('get', 'voice'))
     except StoreError: pass  # already logged; the page shows the problem too
     os.makedirs(FOLDER, exist_ok=True)
     data.open_db(os.path.join(FOLDER, 'room.db'))
@@ -1564,7 +1667,8 @@ def main():
     except StoreError: pass  # tried again at the next start
     threading.Thread(target=start_up, daemon=True).start()
     threading.Timer(0.5, open_window, (url, lambda: threading.Thread(target=srv.shutdown).start())).start()
-    srv.serve_forever()
+    try: srv.serve_forever()
+    finally: screenctl.glow.GLOW.close()
 
 
 if __name__ == '__main__':

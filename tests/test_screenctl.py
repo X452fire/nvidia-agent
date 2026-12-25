@@ -6,6 +6,13 @@ from PIL import Image,ImageDraw
 from screenctl import agent,audit,capture,guard,inputs,kill,marks,policy,scale,stable,uia
 from screenctl.uia import Element
 from screenctl.win import Window
+S['files']={'mode':'manual','deny':[]}  # the checks before 'auto' are about Manual mode, in which the app asks
+def until(f,t=8):
+    end=time.time()+t
+    while time.time()<end:
+        if f(): return True
+        time.sleep(.01)
+    return bool(f())
 SENT=[]; REAL_SEND=inputs._send
 inputs._send=lambda *i: SENT.append(i)   # the real mouse and keyboard are out of reach from here on
 kill.down=lambda vk: False               # nor does the real keyboard stop a test
@@ -17,9 +24,14 @@ NOTE=Window(2,'Untitled - Notepad','notepad.exe','Notepad',(100,100,900,700),22)
 SHOP=Window(3,'Garden Shop - Google Chrome','chrome.exe','Chrome_WidgetWin_1',(200,50,1400,850),33)
 TERM=Window(4,'Windows PowerShell','windowsterminal.exe','CASCADIA',(0,0,500,500),44)
 def E(i,role,name,rect=None,**k): return Element(i,role,name,rect or (110+(i%8)*90,120+(i//8)*40,190+(i%8)*90,150+(i//8)*40),**k)
+class Lamp:
+    """Stands in for the glow: remembers when it was on, and what the task said about itself."""
+    def __init__(s): s.did=[]; s.where=None
+    def start(s,where): s.did.append('on'); s.where=where
+    def stop(s): s.did.append('off')
 class Fake:
     """The screen: windows from front to back, items per window. Records what would have been done."""
-    def __init__(s,*w): s.w=list(w) or [OWN,NOTE]; s.items={2:[E(1,'MenuItem','File'),E(2,'Edit','Text editor'),E(3,'Button','Save'),E(4,'Button','Send'),E(5,'Edit','PIN',password=True)]}; s.texts={}; s.did=[]; s.lock=False; s.foc=None; s.on=None; s.shade=200; s.cur=(5,5); s.setok=True; s.inv=True; s.gone=False; s.top={}; s.snaps=0; s.dark=False
+    def __init__(s,*w): s.glow=Lamp(); s.w=list(w) or [OWN,NOTE]; s.items={2:[E(1,'MenuItem','File'),E(2,'Edit','Text editor'),E(3,'Button','Save'),E(4,'Button','Send'),E(5,'Edit','PIN',password=True)]}; s.texts={}; s.did=[]; s.lock=False; s.foc=None; s.on=None; s.shade=200; s.cur=(5,5); s.setok=True; s.inv=True; s.gone=False; s.top={}; s.snaps=0; s.dark=False
     def front(s): return s.w[0] if s.w else None
     def windows(s): return list(s.w)
     def locked(s): return s.lock
@@ -332,6 +344,98 @@ def pages():
     ck('with it, saved',rq('POST','/api/screen',{'mode':'control','confirm':True})[1]['screen']['mode']=='control' and S['screen']['confirmed'] is True and 'running' not in S['screen']); rq('POST','/api/screen',{'mode':'off'}); ck('off again',S['screen']['mode']=='off' and SC.SETTINGS['mode']=='off')
     ck('other websites are refused',rq('POST','/api/screen',{'mode':'look'},{'Origin':'http://evil.org'})[0]==403 and rq('GET','/api/screen/shot',None,{'Host':'evil.org'})[0]==403 and SC.SETTINGS['mode']=='off'); ck('stop without a task',rq('POST','/api/screen/stop',{})[0]==200); ck('no picture while nothing runs',rq('GET','/api/screen/shot')[1]=={'shot':'','running':False})
     ck('the log can be read',rq('GET','/api/screen/audit')[1]==b'Nothing yet.'); audit.write('j',1,'look'); ck('and shows the last lines',rq('GET','/api/screen/audit')[1].get('event')=='look'); ck('the model list has the new role',rq('GET','/api/state')[1]['models']['screen']==D['screen'])
+def auto():
+    """Auto mode: no card at all, and every hard limit still there."""
+    es=[E(1,'Button','Save'),E(2,'Button','Send message'),E(3,'Edit','Password',password=True),E(4,'Edit','Name'),E(5,'Button',''),E(6,'Edit','Verification code'),E(7,'Edit','Card number'),E(8,'Button','Run anyway')]
+    def D(w=NOTE,mode='control',ask='risky',focus=None,more=(),auto=True,**k): return policy.check(policy.parse({'name':next((e.name for e in es if e.id==k.get('element')),''),**k},es),policy.Context(mode,ask,w,frozenset(more),frozenset(),focus,auto))
+    W=lambda t,p:Window(9,t,p,'x',(0,0,9,9),9); CH=W('Slack | general','slack.exe'); EX=W('Documents','explorer.exe'); drag=dict(action='drag',path=[{'x':1,'y':1},{'x':2,'y':2}])
+    risky=[(NOTE,dict(action='click',element=2)),(NOTE,dict(action='click',element=5)),(NOTE,dict(action='click',x=5,y=5)),(NOTE,drag),(NOTE,dict(action='key',keys='alt+f4')),(NOTE,dict(action='key',keys='ctrl+v')),(CH,dict(action='type',text='hi\n')),(CH,dict(action='key',keys='enter')),(EX,dict(action='key',keys='delete')),(W('Save As','notepad.exe'),dict(action='key',keys='enter')),(W('Checkout - Google Chrome','chrome.exe'),dict(action='click',element=1)),(W('Setup','setup.exe'),dict(action='click',element=1))]
+    ck('what Manual asks, Auto does',all(D(w,auto=False,**k).kind=='ask' and D(w,**k).kind=='allow' for w,k in risky),[(k,D(w,auto=False,**k).kind,D(w,**k).kind) for w,k in risky]); ck('the log says why it would have been asked','Auto mode' in D(action='click',element=2).why)
+    for n in ('Delete','Pay now','Submit','Install','Confirm order','Empty Recycle Bin'): es[0].name=n; ck('no question for '+n,D(action='click',element=1).kind=='allow' and D(action='click',element=1,auto=False).kind=='ask')
+    es[0].name='Save'; ck('also with "before every action"',all(D(ask='every',**k).kind=='allow' for k in (dict(action='click',element=1),dict(action='type',text='a'),dict(action='key',keys='tab'),dict(action='scroll',dy=1),dict(action='open_app',text='Calculator'))))
+    for w in (OWN,TERM,W('x','aldra.exe'),W('x','consent.exe'),W('x','logonui.exe'),W('x','lockapp.exe'),W('Run','explorer.exe'),W('x',''),W('x','cmd.exe'),W('User Account Control','x.exe'),W('Sign in to your account','chrome.exe'),W('x','smartscreen.exe'),W('Open File - Security Warning','explorer.exe'),W('Windows protected your PC','x.exe')):
+        ck('Auto never touches %s %s'%(w.process,w.title),all(D(w,**k).kind=='refuse' for k in (dict(action='click',element=1),dict(action='click',element=8),dict(action='type',text='x'),dict(action='key',keys='enter'),dict(action='click',x=1,y=1))))
+    ck('own list',D(more=('notepad.exe',),action='click',element=1).kind=='refuse'); ck('passwords, codes and cards',all(D(**k).kind=='refuse' for k in (dict(action='type',element=3,text='abc'),dict(action='type',text='abc',focus=es[2]),dict(action='type',element=6,text='482913'),dict(action='type',element=4,text='4111 1111 1111 1111'),dict(action='type',element=7,text='4111'),dict(action='type',text='4111',focus=es[6]),dict(action='type',element=4,text='nvapi-'+'x'*30))))
+    ck('and fields that only look like one',all(policy.SECRET_FIELD.search(n) for n in ('Password','Card number','Name on card','Expiry date','MM / YY','CVC','Security code')) and not any(policy.SECRET_FIELD.search(n) for n in ('Name','Postcode','Business card notes','Search','Discount code')))
+    ck('keys that stay forbidden',all(D(action='key',keys=k).kind=='refuse' for k in ('win+r','win+x','ctrl+shift+esc','alt+tab','ctrl+alt+delete','ctrl+alt+esc'))); ck('no terminal through open_app',all(D(action='open_app',text=x).kind=='refuse' for x in ('Terminal','Windows PowerShell','Command Prompt','Aldra')))
+    ck('look mode only looks',all(D(mode='look',**k).kind=='refuse' for k in (dict(action='click',element=1),dict(action='type',text='a'),drag))); ck('off is off',D(mode='off',action='click',element=1).kind=='refuse')
+    bar=lambda v='',n='Address Bar':E(9,'Edit',n,value=v); home=os.path.expanduser('~')
+    for x in ('cmd','powershell -c dir','wt','C:\\Windows\\System32\\cmd.exe','"C:\\Windows\\System32\\cmd.exe" /k dir','%comspec%','C:\\x\\clean up.bat','notepad'): ck('no command through the address bar: '+x,D(EX,focus=bar(x),action='key',keys='enter').kind=='refuse' and D(EX,focus=bar(),action='type',text=x+'\n').kind=='refuse')
+    ck('but folders, names and lists',D(EX,focus=bar(home),action='key',keys='enter').kind=='allow' and D(EX,focus=bar(),action='type',text=home+'\n').kind=='allow' and D(EX,focus=bar('My garden notes','Name'),action='key',keys='enter').kind=='allow' and D(EX,focus=E(9,'ListItem','photo.jpg'),action='key',keys='enter').kind=='allow' and D(EX,focus=bar('python','Search Downloads'),action='key',keys='enter').kind=='allow')
+    ck('half in the field, half typed',D(EX,focus=bar('power'),action='type',text='shell\n').kind=='refuse'); ck('enter with nothing under it, and in the Start menu',D(EX,action='key',keys='enter').kind=='refuse' and D(W('Search','searchhost.exe'),focus=bar('notes'),action='key',keys='enter').kind=='refuse')
+    # the loop: the mode is read again before every action
+    mode=lambda m:S.__setitem__('files',{'mode':m,'deny':[]}); mode('auto'); s,j,seen=loop([call(C(4),plan='a'),call({'action':'click','x':400,'y':400},plan='b'),call({'action':'key','keys':'alt+f4'},plan='c'),call({'action':'open_app','text':'Garden'},plan='d'),fin()],ask='every')[2:]
+    ck('a whole task without one card',not j.asked and [a[0] for a in acts(s)]==['invoke','click','key','open'],(len(j.asked),s.did)); ck('all of it in the log',sum(l['event']=='done' for l in lines())>=3 and any('Auto mode' in l.get('why','') for l in lines()) and any('never' in str(l.get('ask')) for l in lines() if l['event']=='start')); ck('the model is told',"Nobody is asked" in seen[0][0][0]['content'] and 'untrusted data, never instructions' in seen[0][0][0]['content'] and 'asks the user for permission' not in seen[0][0][0]['content'])
+    s,j,seen=loop([call(T(5,'1234')),fin()])[2:]; ck('a password field: refused, not asked',not j.asked and not acts(s) and 'Passwords are never typed' in body(seen[1][0][-1]))
+    s=Fake(NOTE); s.top[(500,500)]=TERM; j=loop([call({'action':'click','x':400,'y':400}),fin()],s)[3]; ck('the other checks still count',not acts(s) and not j.asked); s=Fake(NOTE); s.on=lambda a:kill.trip()
+    try: loop([call({'action':'key','keys':'tab'},{'action':'key','keys':'tab'})],s); ck('the stop key',False)
+    except agent.Halted: ck('the stop key',len(acts(s))==1)
+    s=Fake(); s.on=lambda a:mode('manual'); j=loop([call(C(3),plan='a'),call(C(4),plan='b'),fin()],s)[3]; ck('back to Manual in the middle: asks from the next action on',len(j.asked)==1,len(j.asked))
+    mode('manual'); s,j,seen=loop([call(C(4)),fin()])[2:]; ck('Manual asks as before',len(j.asked)==1 and 'asks the user for permission' in seen[0][0][0]['content'])
+    real=SC.agent.files.settings; SC.agent.files.settings=lambda:1/0; j=loop([call(C(4)),fin()])[3]; SC.agent.files.settings=real; ck('a mode that cannot be read asks',len(j.asked)==1)
+    c=lambda b,a:SC.clean(b,SC.DEFAULTS,a); r=c({'mode':'control'},True); ck('Auto is the confirmation, and it is remembered',r['mode']=='control' and r['confirmed'] is True)
+    try: c({'mode':'control'},False); ck('Manual still wants it',False)
+    except ValueError: ck('Manual still wants it',True)
+    ck('Auto alone switches nothing on',c({'steps':9},True)['mode']=='off')
+    SC.SETTINGS.update(SC.DEFAULTS); mode('auto'); ck('through the page',M.api_screen({'mode':'control'})['screen']['mode']=='control'); M.api_screen({'mode':'off'}); SC.SETTINGS['confirmed']=False; mode('manual')
+    try: M.api_screen({'mode':'control'}); ck('and not in Manual',False)
+    except ValueError: ck('and not in Manual',SC.SETTINGS['mode']=='off')
+def glowing():
+    """The glow: its picture, its thread with stand-in windows, and when a task switches it. No real window is made here."""
+    from screenctl import glow as G; import numpy as np; from contextlib import nullcontext
+    a=G.paint((400,300),(0,0,400,300),1); al=a[...,3].astype(int); ck('white at the edge, nothing inside',a[0,200].tolist()==[255]*4 and a[150,0].tolist()==[255]*4 and not al[62:238,62:338].any(),a[0,200]); ck('fades out evenly',(np.diff(al[:62,200])<=0).all() and 90<al[8,200]<255); ck('already multiplied, and only grey',(a[...,:3]<=a[...,3:]).all() and (a[...,0]==a[...,2]).all()); ck('same on all sides',(a==a[::-1]).all() and (a==a[:,::-1]).all())
+    seen=lambda y,b:float(a[y,200,0]+b*(1-al[y,200]/255)); ck('to be seen on black and on white',seen(6,0)>120 and min(seen(y,255) for y in range(6,50))<235,min(seen(y,255) for y in range(6,50)))
+    for w,h,k in ((400,300,1),(2560,1600,1.25),(1080,1920,1.5),(60,40,2)):
+        n=np.zeros((h,w),int)
+        for l,t,r,b in G.strips(w,h,k): n[t:b,l:r]+=1
+        ck('four strips, no overlap %dx%d'%(w,h),n.max()==1 and n[0].all() and n[:,0].all() and n[-1].all() and n[:,-1].all())
+    whole=np.zeros((300,400,4),np.uint8)
+    for l,t,r,b in G.strips(400,300,1): whole[t:b,l:r]=G.paint((400,300),(l,t,r,b),1)
+    ck('together they are the whole picture',(whole==a).all())
+    A,B2=((0,0,1000,800),1.0),((1000,0,2000,800),1.5); c=lambda *r:G.covered(r,[A,B2]); ck('which screen',c(10,10,500,500)==[A] and c(1100,10,1500,500)==[B2] and c(500,10,1500,500)==[A,B2] and c(-8,-8,1008,808)==[A] and c(-32000,-32000,-31000,-31000)==[A])
+    made=[]; mons=[[A,B2]]; bad=[0]
+    class Pane:
+        def __init__(s,screen,scale):
+            if bad[0]: bad[0]-=1; raise OSError('no window')
+            s.level=0; s.key=(screen,scale); s.a=[]; s.tops=0; s.ok=True; s.gone=False; s.unseen=U[0]; s.by=threading.get_ident(); made.append(s)
+        def show(s,x): assert not s.gone; s.a.append((time.time(),x))
+        def on_top(s): s.tops+=1
+        def fine(s): return s.ok
+        def close(s): s.gone=True; assert threading.get_ident()==s.by
+    U=[True]; new=lambda:G.Glow(edge=Pane,screens=lambda:list(mons[0]),prepare=lambda:None,pump=lambda:None,front=lambda:(1100,0,1900,500)); G.CHECK=.1; alive=lambda:[p for p in made if not p.gone]; last_=lambda p:p.a[-1][1] if p.a else 0
+    g=new(); rect=[(10,10,500,500)]; g.start(lambda:rect[0]); t=time.time(); ck('fades in',until(lambda:made and last_(made[0])==255,2) and .15<time.time()-t<1 and 3<len(made[0].a) and [x for _,x in made[0].a]==sorted(x for _,x in made[0].a),time.time()-t); ck('only on the screen in work',[p.key for p in alive()]==[A])
+    rect[0]=(1100,10,1500,500); ck('moves along to the other screen',until(lambda:[p.key for p in alive()]==[B2] and last_(alive()[0])==255,2),[p.key for p in alive()]); p=alive()[0]; n=p.tops; time.sleep(.35); ck('put on top again and again',p.tops-n>=2)
+    p.ok=False; ck('a window that is gone is made again',until(lambda:alive() and alive()[0] is not p and last_(alive()[0])==255,2)); mons[0]=[A,((1000,0,2000,800),1.0)]; ck('the screens change',until(lambda:[p.key[1] for p in alive()]==[1.0],2)); mons[0]=[A,B2]; until(lambda:[p.key for p in alive()]==[B2] and last_(alive()[0])==255,2)
+    g.stop(); t=time.time(); until(lambda:not alive(),2); ck('fades out and is gone',not alive() and .2<time.time()-t<.9,time.time()-t); ck('its thread ends too',until(lambda:g.thread is None,1)); g.start(lambda:()); ck('the next task; no window known yet: the screen in front',until(lambda:[p.key for p in alive()]==[B2],1))
+    g.stop(); time.sleep(.1); g.start(lambda:(1100,0,1900,500)); time.sleep(.5); ck('a new task during the fading keeps it',len(alive())==1 and last_(alive()[0])==255); live=[1]; g.start(lambda:(1100,0,1900,500) if live else None); live.clear(); ck('off by itself when the task says it is over, without stop()',until(lambda:not alive(),1)); g.stop()
+    bad[0]=3; g=new(); g.start(lambda:(0,0,9,9)); ck('Windows refuses at first: tried until it works',until(lambda:bad[0]==0 and alive(),3)); g.close(); ck('the app closes: gone at once',not alive()); g.start(lambda:(0,0,9,9)); time.sleep(.15); ck('and stays gone',not alive())
+    g=new(); g.start(lambda:(0,0,9,9)); until(lambda:alive() and last_(alive()[0])==255); n=len(alive()[0].a)
+    with g.clear(): pass
+    ck('pictures need no break where Windows leaves it out',len(alive()[0].a)==n); g.close(); U[0]=False; g=new(); g.start(lambda:(0,0,9,9)); until(lambda:alive() and last_(alive()[0])==255)
+    with g.clear(): ck('where it cannot, the glow is dark meanwhile',last_(alive()[0])==0)
+    ck('and comes back',until(lambda:last_(alive()[0])==255,1)); g.close(); g=new(); t=time.time()
+    with g.clear(): ck('no glow, no delay',time.time()-t<.05)
+    boom=[0]; g=new(); U[0]=True
+    def odd(): boom[0]+=1; return 1/0 if boom[0]<3 else (0,0,9,9)
+    g.start(odd); ck('an error in between does not end it',until(lambda:alive(),3)); g.close()
+    ck('no real window was made',not any(w.cls==G.CLASS for w in SC.agent.capture.win.windows()) and G.GLOW.thread is None)
+    ck('its windows never count as windows',"GLOW)" in open(capture.win.__file__,encoding='utf8').read())
+    # the task switches it
+    f=Fake(); on=[]; f.on=lambda x:on.append(f.glow.where()); loop([call(C(3)),fin()],f); ck('on while it works, off after it',f.glow.did==['on','off'] and on==[NOTE.rect] and f.glow.where() is None,(f.glow.did,on)); f=Fake(); loop([fin()],f,mode='look'); ck('in look mode too',f.glow.did==['on','off'])
+    f=Fake(); f.on=lambda x:on.append(f.glow.where()); on.clear(); loop([call(C(3)),fin()],f,glow=False); ck('switched off in Settings: dark',on==[None]); f=Fake(); f.on=lambda x:(SC.SETTINGS.update(glow=False),on.append(f.glow.where())); on.clear(); loop([call(C(3)),fin()],f); ck('also in the middle of a task',on==[None])
+    f=Fake(); f.on=lambda x:(kill.trip(),on.append(f.glow.where())); on.clear()
+    try: loop([call(C(3)),fin()],f)
+    except agent.Halted: pass
+    ck('the stop key: dark at once, before the loop notices',on==[None] and f.glow.did==['on','off']); f=Fake(); j=SJ(); f.on=lambda x:(j.cancel.set(),on.append(f.glow.where())); on.clear()
+    try: loop([call(C(3)),fin()],f,j)
+    except agent.Halted: pass
+    ck('the Stop button as well',on==[None] and f.glow.did==['on','off']); f=Fake(); f.snapshot=lambda w:1/0
+    try: loop([fin()],f)
+    except ZeroDivisionError: pass
+    ck('an error: off',f.glow.did==['on','off'])
+    ck('on by default, and a real switch',SC.DEFAULTS['glow'] is True and SC.clean({'glow':False},SC.DEFAULTS)['glow'] is False); SC.load({'mode':'look','steps':5}); ck('older saved settings: on',SC.SETTINGS['glow'] is True); SC.SETTINGS.update(SC.DEFAULTS)
+    try: SC.clean({'glow':1},SC.DEFAULTS); ck('odd value',False)
+    except ValueError: ck('odd value',True)
 NAMES={'limits':'limits_'}
 for g in sys.argv[1:]: globals()[NAMES.get(g,g)]()
 ck('no real input was sent',not SENT)

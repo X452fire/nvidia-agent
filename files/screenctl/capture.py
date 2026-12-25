@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from PIL import Image, ImageDraw, ImageGrab
 
 import attach
-from . import win
+from . import glow, win
 
 MODEL_SIDE = 1280
 gdi32, user32 = ctypes.WinDLL('gdi32'), win.user32
@@ -82,7 +82,7 @@ def grab(target):
         left, top, width, height = (user32.GetSystemMetrics(i) for i in (76, 77, 78, 79))
         box = (max(left, min(p.rect[0] for p in parts)), max(top, min(p.rect[1] for p in parts)),
                min(left + width, max(p.rect[2] for p in parts)), min(top + height, max(p.rect[3] for p in parts)))
-        im = ImageGrab.grab(box, all_screens=True).convert('RGB')
+        with glow.GLOW.clear(): im = ImageGrab.grab(box, all_screens=True).convert('RGB')
         return Frame(cover(im, box, parts), box[:2])
     im = printed(target)
     return Frame(im, target.rect[:2]) if im else None

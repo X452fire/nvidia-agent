@@ -1,5 +1,5 @@
 """The loop: look, decide, check, act, wait until the screen is calm, look again."""
-import json, threading, time
+import json, logging, threading, time
 
 import attach, files
 from . import audit, capture, inputs, kill, marks, policy, scale, stable
@@ -8,6 +8,7 @@ from .policy import Context, ScreenPlan, WrongWindow
 from .prompts import describe, system
 from .win import Window
 
+log = logging.getLogger('room')
 BATCH, KEEP_PICTURES, MOST_PICTURES = 6, 2, 4
 FAR, CALM, GIVE_UP = 40, 5, 120  # pixels the user must move the mouse to take over; seconds of rest before going on; seconds until the task ends
 LIVE = {'shot': '', 'running': False}  # what the page shows while a task runs
@@ -21,6 +22,14 @@ class Finish(Exception):
     def __init__(self, text, ok=False): self.text, self.ok = text, ok
 
 
+def auto():
+    """Whether the app is in Auto mode right now. If that cannot be read, no: then it asks."""
+    try: return files.settings()['mode'] == 'auto'
+    except Exception as e:
+        log.warning('mode not read, so the screen agent asks: %r', e)
+        return False
+
+
 class Task:
     def __init__(self, job, sid, goal, decide, setup, screen):
         """decide(messages) asks the model. setup() gives the settings as they are now, so turning it off works at once."""
@@ -31,7 +40,7 @@ class Task:
         self.items, self.others, self.zoomed, self.results, self.plan, self.short = [], [], None, [], '', ''
         self.blind, self.denied, self.trusted, self.silent = False, 0, set(), False
         self.black, self.front_then = 0, 0  # black pictures in a row; the window that was in front when the batch began
-        self.messages = [{'role': 'system', 'content': system(self.opt['mode'])}, {'role': 'user', 'content': 'Task: ' + goal}]
+        self.messages = [{'role': 'system', 'content': system(self.opt['mode'], auto())}, {'role': 'user', 'content': 'Task: ' + goal}]
 
     # ---------- stopping ----------
     def alive(self):
@@ -236,7 +245,7 @@ class Task:
         sees = self.target and self.screen.front() and self.screen.front().hwnd == self.target.hwnd
         now = self.target and (self.screen.refresh(self.target) or None)
         focus = self.screen.focused() if sees and a.type in ('type', 'key') else None
-        said = policy.check(a, Context(self.opt['mode'], self.setup()['ask'], now, self.opt['blocked'], frozenset(self.trusted), focus))
+        said = policy.check(a, Context(self.opt['mode'], self.setup()['ask'], now, self.opt['blocked'], frozenset(self.trusted), focus, auto()))
         self.log(a, 'refused' if said.kind == 'refuse' else 'check', decision=said.kind, why=said.why)
         if said.kind == 'refuse': return 'Refused: ' + said.why, False
         if a.type in ('switch_window', 'open_app') and said.kind == 'allow': return self.go_to(a), False
@@ -407,8 +416,13 @@ def run(job, sid, goal, decide, setup, screen):
     over = threading.Event()
     kill.start_listener(job.stop, over.is_set)
     task = Task(job, sid, goal, decide, setup, screen)
-    audit.write(job.id, 0, 'start', goal=goal, mode=task.opt['mode'], ask=task.opt['ask'])
+    audit.write(job.id, 0, 'start', goal=goal, mode=task.opt['mode'], ask='never (Auto mode)' if auto() else task.opt['ask'])
+    def where():
+        """For the glow: the window in work, or None as soon as the task is stopped, also while the loop still waits for something."""
+        if over.is_set() or job.cancel.is_set() or kill.tripped() or not setup()['glow']: return None
+        return task.target.rect if task.target else ()
     try:
+        screen.glow.start(where)
         text, ok = task.run()
         audit.write(job.id, task.calls, 'end', result=text, ok=ok)
         return text, ok
@@ -417,6 +431,7 @@ def run(job, sid, goal, decide, setup, screen):
         raise
     finally:
         over.set()
+        screen.glow.stop()
         inputs.CHECK[0] = policy.EXPECTED[0] = policy.IN_FRONT[0] = inputs.LAST[0] = None
         LIVE.update(shot='', running=False)
         if job.cancel.is_set(): job.step(sid, count='Step %d of %d' % (task.calls, task.steps))

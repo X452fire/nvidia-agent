@@ -4,6 +4,7 @@ from ctypes import wintypes as W
 from dataclasses import dataclass
 
 user32, kernel32, dwm = ctypes.WinDLL('user32', use_last_error=True), ctypes.WinDLL('kernel32', use_last_error=True), ctypes.WinDLL('dwmapi')
+GLOW = 'NvidiaAgentGlow'  # the kind of window that glow.py makes. It lies over everything, so it must never count as a window here
 EACH = ctypes.WINFUNCTYPE(W.BOOL, W.HWND, W.LPARAM)
 for f, args, back in (
         ('GetForegroundWindow', [], W.HWND), ('GetWindowTextW', [W.HWND, W.LPWSTR, ctypes.c_int], ctypes.c_int),
@@ -85,7 +86,7 @@ def windows():
     for h in found:
         if not user32.IsWindowVisible(h) or _hidden(h): continue
         w = window(h)
-        if w and w.cls not in ('Progman', 'WorkerW', 'Shell_TrayWnd', 'Shell_SecondaryTrayWnd') and (w.small or w.rect[2] - w.rect[0] > 8 and w.rect[3] - w.rect[1] > 8): out.append(w)
+        if w and w.cls not in ('Progman', 'WorkerW', 'Shell_TrayWnd', 'Shell_SecondaryTrayWnd', GLOW) and (w.small or w.rect[2] - w.rect[0] > 8 and w.rect[3] - w.rect[1] > 8): out.append(w)
     return out
 
 

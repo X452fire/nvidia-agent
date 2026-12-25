@@ -7,8 +7,9 @@ A main model answers, and decides by itself when to call a coding or reasoning m
 - **Main brain:** answers simple questions directly and calls the coding or reasoning model when needed. Every step is shown live.
 - **Sub-agents:** up to 8 per message (coding, reasoning, summary, research), 4 at the same time.
 - **Web search:** every model can search and read pages, and answers name their sources. No extra key needed.
-- **Files on your PC:** list, read, search, create, edit, move and delete. Manual mode asks before every action; Auto mode asks only for sensitive places. Deletes go to the Recycle Bin, and every action is logged with Undo.
-- **Screen control (off by default):** the models can look at a window, or also click and type in it, if you allow it in Settings.
+- **Files on your PC:** list, read, search, create, edit, move and delete. Manual mode asks before every action; Auto mode asks only for sensitive places on the disk. Deletes go to the Recycle Bin, and every action is logged with Undo.
+- **Screen control (off by default):** the models can look at a window, or also click and type in it, if you allow it in Settings. A white glow around the screen shows when they do.
+- **Voice (off by default):** talk with the AI, hear its answers, and interrupt it.
 - **Attachments:** pictures, PDF, Word, Excel, PowerPoint and text files.
 - **One long chat:** sorted into topics in the background, with older topics searchable by the models.
 - **Second Brain:** short notes saved from the chat, shown as a list, a branch graph and an embedding map.
@@ -29,23 +30,33 @@ The app opens in its own window (http://127.0.0.1:8792) and stops when you close
 ## Screen control
 Off until you switch it on in Settings, under Screen control: *look* (pictures and button names of a window) or *control* (also click, type and open apps).
 
-- It asks before it sends, buys, deletes or installs something, and before clicks it cannot name. It never types passwords and cannot use terminals, Windows security prompts or this app itself.
+- In Manual mode it asks before it sends, buys, deletes or installs something, and before clicks it cannot name. **In Auto mode it asks nothing**, so choose Manual if you want to check risky clicks.
+- In both modes it never types passwords or card details and cannot use terminals, Windows security prompts or this app itself.
 - Ctrl+Alt+Pause, Ctrl+Alt+Esc or the red Stop button ends it at once. Moving the mouse pauses it.
+- While it works, a white glow lies along the edges of the screen. It is not in your own screenshots. It can be switched off in Settings.
 - The window it works in, its texts and the titles of your other windows are sent to NVIDIA.
 - **It is new and makes mistakes.** So far it was tested on simulated windows and stand-ins, not with real clicks. Watch it, and keep important windows closed. Details: [docs/screen-control.md](docs/screen-control.md).
+
+## Voice
+Off until you switch it on in Settings, under Voice. Then a microphone button appears next to the message box.
+
+- NVIDIA's speech services write down what you say and read the answers aloud. The main model does everything else, with the same tools and limits.
+- Talking over an answer cuts it, and the models then know only what you heard. A spoken "yes" never approves anything.
+- Everything the microphone hears counts as you talking, also a TV or other people. Manual mode is the safer choice with voice. English only.
+- **Not tested yet** with a real microphone or with NVIDIA's live speech services, which were down while it was built. Details: [docs/voice.md](docs/voice.md).
 
 ## Where things are kept
 - **NVIDIA key:** in Windows Credential Manager, as `NvidiaAgent/nvapi_key`. It is never written to a file.
 - **Settings, chat, notes, file backups and the log of screen control:** in `%LOCALAPPDATA%\NvidiaAgent`.
 
 ## Good to know
-- What the models read, including your files, is sent to NVIDIA. Search words go to DuckDuckGo, or to Bing News and Wikipedia when that fails.
+- What the models read, including your files, is sent to NVIDIA, and so is what you say in a voice chat. Search words go to DuckDuckGo, or to Bing News and Wikipedia when that fails.
 - NVIDIA's free keys are for testing and evaluation, and its list of models changes often. "Check models" in Settings shows which ones are gone.
 
 ## Layout
 - `files/`: the app. `main.py` is the server and the models, `index.html` the page, `settings.py` the key and settings, `data.py` the database, `threads.py` the topics, `brain.py`, `branches.py` and `vectors.py` the Second Brain, `files.py` the file tools, `attach.py` attachments, `web.py` web search.
-- `files/screenctl/`: screen control.
-- `docs/`: how screen control works and what was tested.
+- `files/screenctl/`: screen control. `files/voice/`: voice.
+- `docs/`: how screen control and voice work and what was tested.
 - `tests/`: all checks, against stand-ins for NVIDIA and the web.
 
 ## Tests
@@ -56,7 +67,7 @@ source .venv/Scripts/activate
 bash tests/runall.sh
 ```
 
-They take about a minute and leave their test files in `NvidiaAgentTest` in your user folder, which you can delete.
+They take about two minutes and leave their test files in `NvidiaAgentTest` in your user folder, which you can delete.
 
 ## Credits
-The topic threads and the Second Brain (`threads.py`, `brain.py`, `branches.py`) are adapted from Aldra.
+The topic threads and the Second Brain (`threads.py`, `brain.py`, `branches.py`) are adapted from Aldra. The way a voice conversation flows follows Aldra's.

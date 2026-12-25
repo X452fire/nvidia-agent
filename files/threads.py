@@ -7,6 +7,7 @@ message stays where it is. `ask` is a call to a small model that returns text.
 import json, re, time
 
 import data, vectors
+from voice.spoken import HEARD_ONLY, UNHEARD
 
 STAY_WORDS, ANSWER_WORDS = 4, 8            # shorter messages stay; so do short answers to a question
 SWITCH_CONF = 0.85                         # how sure the small model must be to switch at once
@@ -95,9 +96,19 @@ def page(before=None, limit=40):
     return {'more': len(got) > len(show), 'messages': [{'id': m['id'], 'role': m['role'], 'content': m['text'], 'state': m['state'], **json.loads(m['extra'])} for m in reversed(show)]}
 
 
+def heard_only(mid, heard):
+    """The user interrupted a spoken answer: from now on the models see only what was heard. The full text stays for the screen."""
+    with data.write() as c:
+        m = data.one('SELECT text,extra FROM messages WHERE id=?', mid)
+        extra = json.loads(m['extra']) if m else {}
+        if m and not extra.get('cut'): c.execute('UPDATE messages SET text=?, extra=? WHERE id=?', (heard or UNHEARD, json.dumps({**extra, 'cut': True, 'full': m['text']}), mid))
+
+
 def for_model(m):
     """A message as the models see it: long ones cut, and only the names of files that were attached."""
-    files = json.loads(m['extra']).get('files') if m['role'] == 'user' else None
+    extra = json.loads(m['extra'])
+    if extra.get('cut'): return cut(m['text'], MSG_CHARS) + HEARD_ONLY
+    files = extra.get('files') if m['role'] == 'user' else None
     return cut(m['text'], MSG_CHARS) + ('\n[Attached to that message only, no longer visible: %s]' % ', '.join(f['name'] for f in files) if files else '')
 
 
