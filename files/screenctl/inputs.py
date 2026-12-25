@@ -1,0 +1,125 @@
+"""Mouse and keyboard through SendInput. Every function first asks CHECK whether the right window is still in front."""
+import ctypes, time
+from ctypes import wintypes as W
+
+from . import dpi, scale
+
+user32 = dpi.user32
+CHECK = [None]   # set by the agent; raises when input would reach the wrong window
+LAST = [None]    # where the mouse was left, so a move by the user can be noticed
+
+
+class Mouse(ctypes.Structure):
+    _fields_ = [('dx', W.LONG), ('dy', W.LONG), ('data', W.DWORD), ('flags', W.DWORD), ('time', W.DWORD), ('extra', ctypes.c_size_t)]
+class Key(ctypes.Structure):
+    _fields_ = [('vk', W.WORD), ('scan', W.WORD), ('flags', W.DWORD), ('time', W.DWORD), ('extra', ctypes.c_size_t)]
+class Either(ctypes.Union):
+    _fields_ = [('mouse', Mouse), ('key', Key)]
+class Input(ctypes.Structure):
+    _fields_ = [('type', W.DWORD), ('u', Either)]
+
+
+KEYS = {'enter': 13, 'return': 13, 'tab': 9, 'esc': 27, 'escape': 27, 'space': 32, 'backspace': 8, 'delete': 46, 'del': 46, 'insert': 45, 'home': 36, 'end': 35,
+        'pageup': 33, 'pgup': 33, 'pagedown': 34, 'pgdn': 34, 'up': 38, 'down': 40, 'left': 37, 'right': 39, 'ctrl': 17, 'control': 17, 'shift': 16, 'alt': 18,
+        'win': 91, 'plus': 0xBB, 'minus': 0xBD, 'comma': 0xBC, 'period': 0xBE, **{'f%d' % i: 111 + i for i in range(1, 13)},
+        **{c: ord(c.upper()) for c in 'abcdefghijklmnopqrstuvwxyz0123456789'}}
+HOLD = ('ctrl', 'control', 'shift', 'alt', 'win')
+WIDE = {33, 34, 35, 36, 37, 38, 39, 40, 45, 46, 91}  # keys that Windows wants marked as extended
+BUTTONS = {'left': (2, 4), 'right': (8, 16)}
+
+
+def combo(text):
+    """'Ctrl+S' as ['ctrl', 's']. ValueError for keys that do not exist."""
+    names = [n.strip() for n in text.lower().replace(' ', '').split('+') if n.strip()]
+    if not names or any(n not in KEYS for n in names) or any(n not in HOLD for n in names[:-1]): raise ValueError('unknown key: ' + text[:40])
+    return [{'control': 'ctrl', 'return': 'enter', 'escape': 'esc', 'del': 'delete'}.get(n, n) for n in names]
+
+
+def _check():
+    if CHECK[0] is None: raise RuntimeError('input without a safety check')
+    CHECK[0]()
+
+
+def _send(*items):
+    if user32.SendInput(len(items), (Input * len(items))(*items), ctypes.sizeof(Input)) != len(items): raise OSError('Windows did not accept the input')
+
+
+def _mouse(flags, x=0, y=0, data=0): return Input(0, Either(mouse=Mouse(x, y, data & 0xFFFFFFFF, flags, 0, 0)))
+def _key(vk, up=False): return Input(1, Either(key=Key(vk, 0, (2 if up else 0) | (1 if vk in WIDE else 0), 0, 0)))
+
+
+def cursor():
+    p = W.POINT()
+    user32.GetCursorPos(ctypes.byref(p))
+    return p.x, p.y
+
+
+def _to(px, py):
+    _send(_mouse(0x8000 | 0x4000 | 1, *scale.to_absolute(px, py, dpi.virtual())))  # absolute, over all screens, move
+    LAST[0] = px, py
+
+
+def move(px, py):
+    _check()
+    _to(px, py)
+
+
+def click(px, py, button='left', count=1):
+    move(px, py)
+    time.sleep(0.03)
+    _check()
+    down, up = BUTTONS[button]
+    for _ in range(count):
+        _send(_mouse(down), _mouse(up))
+        time.sleep(0.05)
+
+
+def drag(path):
+    move(*path[0])
+    _send(_mouse(2))
+    try:
+        for (x0, y0), (x1, y1) in zip(path, path[1:]):
+            for i in range(1, 11):
+                _check()
+                _to(round(x0 + (x1 - x0) * i / 10), round(y0 + (y1 - y0) * i / 10))
+                time.sleep(0.01)
+    finally: _send(_mouse(4))
+
+
+def scroll(px, py, dx=0, dy=0):
+    """In notches. Negative dy is up."""
+    move(px, py)
+    if dy: _send(_mouse(0x800, data=-dy * 120))
+    if dx: _send(_mouse(0x1000, data=dx * 120))
+
+
+def type_text(text, stopped=lambda: False):
+    for i, c in enumerate(text.replace('\r\n', '\n')):
+        if i % 8 == 0:
+            if stopped(): return
+            _check()
+        if c in '\n\t':
+            _send(_key(13 if c == '\n' else 9), _key(13 if c == '\n' else 9, True))
+        else:
+            b = c.encode('utf-16-le')  # two halves for characters such as emoji
+            units = [int.from_bytes(b[k:k + 2], 'little') for k in range(0, len(b), 2)]
+            _send(*[Input(1, Either(key=Key(0, u, 4, 0, 0))) for u in units], *[Input(1, Either(key=Key(0, u, 6, 0, 0))) for u in units])
+        time.sleep(0.008)
+
+
+def key(text):
+    names = combo(text)
+    _check()
+    held = []
+    try:
+        for n in names[:-1]:
+            _send(_key(KEYS[n]))
+            held.append(n)
+        _send(_key(KEYS[names[-1]]), _key(KEYS[names[-1]], True))
+    finally:
+        for n in reversed(held): _send(_key(KEYS[n], True))
+
+
+def nudge():
+    """A mouse event that moves nothing. After it Windows lets this program bring a window to the front."""
+    _send(_mouse(1))

@@ -1,0 +1,1159 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nvidia Orchestration Room</title>
+<link rel="icon" href="data:,">
+<style>
+  /* Dark gray tokens: neutral grays, inverted primary buttons, colour only for ok / warning / error */
+  :root {
+    color-scheme: dark;
+    --bg: #191919; --sidebar: #1F1F1F; --surface: #303030; --surface-2: #363636; --border: #333333; --border-strong: #404040;
+    --text: #EFEFEF; --text-2: #C4C4C4; --muted: #9E9E9E; --accent: #EFEFEF; --on-accent: #191919;
+    --ok: #8CC79A; --warn: #E0B25C; --err: #EE7F68; --code-bg: #262626; --focus-line: rgba(255,255,255,.32);
+    --shadow: 0 1px 0 rgba(0,0,0,.2), 0 8px 22px rgba(0,0,0,.32);
+    --font: "Segoe UI", system-ui, -apple-system, Roboto, "Helvetica Neue", Arial, sans-serif;
+    --mono: Consolas, ui-monospace, "Cascadia Code", Menlo, monospace;
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html, body { height: 100%; }
+  * { scrollbar-width: thin; scrollbar-color: var(--border-strong) transparent; }
+  body { margin: 0; display: flex; background: var(--bg); color: var(--text); font: 15px/1.55 var(--font); }
+  button, input, textarea, select { font: inherit; color: inherit; }
+  button { cursor: pointer; background: none; border: 0.5px solid var(--border-strong); border-radius: 6px; padding: 5px 12px; font-size: 13.5px; }
+  button:hover { background: var(--surface-2); }
+  button:disabled { opacity: .5; cursor: default; }
+  button.main { background: var(--accent); color: var(--on-accent); border-color: transparent; }
+  button.main:hover { background: #fff; }
+  :focus-visible { outline: 2px solid var(--focus-line); outline-offset: 2px; }
+  ::placeholder { color: var(--muted); }
+
+  #page { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+  #nav { width: 196px; flex: none; display: flex; flex-direction: column; gap: 2px; padding: 8px; background: var(--sidebar); border-right: 0.5px solid var(--border); }
+  #nav button { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 36px; padding: 0 9px; border: 0; border-radius: 8px; font-size: 14px; color: var(--text-2); white-space: nowrap; overflow: hidden; }
+  #nav svg { width: 18px; height: 18px; flex: none; }
+  #nav button[aria-current=page] { background: var(--surface-2); color: var(--text); }
+  #nav #fold { width: 36px; margin-bottom: 6px; color: var(--muted); }
+  #nav.folded { width: 53px; } #nav.folded span { display: none; }
+
+  header { display: flex; align-items: center; gap: 8px; padding: 9px 16px; border-bottom: 0.5px solid var(--border); }
+  h1 { flex: 1; min-width: 0; margin: 0; font-size: 14px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .rate { display: flex; align-items: center; gap: 8px; margin-right: 6px; font-size: 12.5px; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .bar { width: 72px; height: 4px; border-radius: 2px; background: var(--surface); overflow: hidden; }
+  .bar i { display: block; height: 100%; width: 0; background: var(--text-2); }
+  .bar i.high { background: var(--warn); }
+
+  main { flex: 1; min-height: 0; display: flex; }
+  #chat { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+  #scroll { flex: 1; overflow-y: auto; scrollbar-gutter: stable both-edges; }
+  #msgs { max-width: 780px; margin: 0 auto; padding: 24px 20px 12px; display: flex; flex-direction: column; gap: 18px; }
+  #empty { margin: 18vh auto 0; text-align: center; color: var(--muted); }
+  #empty b { display: block; color: var(--text); font-size: 20px; font-weight: 600; margin-bottom: 4px; }
+  .user { align-self: flex-end; max-width: 85%; background: var(--surface); padding: 10px 16px; border-radius: 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .bot { min-width: 0; overflow-wrap: anywhere; }
+  .busy { color: var(--muted); }
+  .failed-text { color: var(--err); }
+
+  .md > :first-child { margin-top: 0; } .md > :last-child { margin-bottom: 0; }
+  .md p, .md ul, .md ol, .md blockquote, .md table, .md .code { margin: 10px 0; }
+  .md h1, .md h2, .md h3, .md h4 { display: block; margin: 18px 0 6px; font-weight: 600; line-height: 1.3; white-space: normal; }
+  .md h1 { font-size: 20px; } .md h2 { font-size: 18px; } .md h3, .md h4 { font-size: 16px; }
+  .md ul, .md ol { padding-left: 24px; } .md li { margin: 3px 0; } .md li > ul, .md li > ol { margin: 3px 0; }
+  .md blockquote { padding-left: 12px; border-left: 2px solid var(--border-strong); color: var(--text-2); }
+  .md hr { border: 0; border-top: 0.5px solid var(--border-strong); margin: 16px 0; }
+  .md a { color: inherit; text-underline-offset: 2px; }
+  .md code { font: 13px/1.5 var(--mono); background: var(--code-bg); border-radius: 4px; padding: 1px 5px; }
+  .md .code { position: relative; background: var(--code-bg); border-radius: 8px; }
+  .md pre { margin: 0; padding: 12px 14px; overflow-x: auto; } .md pre code { padding: 0; background: none; }
+  .md .code button { position: absolute; top: 6px; right: 6px; padding: 2px 8px; font-size: 12px; background: var(--code-bg); color: var(--text-2); }
+  .md .table { overflow-x: auto; } .md table { border-collapse: collapse; font-size: 14px; }
+  .md th, .md td { border: 0.5px solid var(--border-strong); padding: 5px 10px; text-align: left; vertical-align: top; }
+
+  .work { margin-top: 12px; font-size: 13.5px; }
+  .work > summary { width: fit-content; cursor: pointer; color: var(--muted); }
+  .work > summary:hover { color: var(--text); }
+  .work .card { margin-top: 8px; }
+
+  #form { max-width: 780px; width: 100%; margin: 0 auto; padding: 0 20px 16px; }
+  .composer { display: flex; align-items: flex-end; gap: 6px; background: var(--surface); border: 0.5px solid var(--border-strong); border-radius: 20px; padding: 8px 8px 8px 16px; box-shadow: var(--shadow); }
+  .composer:focus-within { border-color: var(--focus-line); }
+  .composer textarea { flex: 1; min-width: 0; resize: none; border: 0; outline: 0; background: none; padding: 5px 0; line-height: 1.5; max-height: 220px; }
+  .composer.stack { flex-wrap: wrap; }
+  .icon { width: 34px; height: 34px; flex: none; padding: 0; border: 0; border-radius: 50%; display: grid; place-items: center; color: var(--text-2); }
+  .icon svg { width: 18px; height: 18px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  #chips { flex: 0 0 100%; padding: 2px 4px 4px 0; }
+  .chip { display: flex; align-items: center; gap: 8px; max-width: 260px; min-height: 40px; padding: 4px 6px 4px 8px; background: var(--code-bg); border: 0.5px solid var(--border-strong); border-radius: 8px; font-size: 12.5px; line-height: 1.3; }
+  .chip img { width: 32px; height: 32px; margin-left: -3px; object-fit: cover; border-radius: 5px; background: #fff; }
+  .chip .kind { font: 600 10.5px/1 var(--mono); color: var(--muted); }
+  .chip div { min-width: 0; } .chip b { display: block; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .chip small { display: block; font-size: 11.5px; color: var(--muted); }
+  .chip.bad { border-color: var(--err); } .chip.bad small { color: var(--err); }
+  .chip button { flex: none; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 50%; color: var(--muted); font-size: 16px; line-height: 1; }
+  .sent { align-self: flex-end; justify-content: flex-end; max-width: 85%; margin-bottom: -10px; }
+  body.drop .composer { border-color: var(--text); outline: 2px dashed var(--border-strong); outline-offset: 4px; }
+
+  .access { display: flex; align-items: center; gap: 10px; min-height: 30px; margin: 8px 4px 0; font-size: 12.5px; color: var(--muted); }
+  .access > span:last-of-type { flex: 1; min-width: 0; }
+  .switch { display: inline-flex; flex: none; padding: 2px; background: var(--sidebar); border: 0.5px solid var(--border-strong); border-radius: 8px; }
+  .switch button { border: 0; border-radius: 6px; padding: 2px 12px; font-size: 12.5px; color: var(--muted); }
+  .switch button[aria-checked=true], .switch button[aria-selected=true] { background: var(--surface-2); color: var(--text); }
+  .switch button.auto[aria-checked=true] { color: var(--warn); }
+
+  .ask { margin-top: 12px; padding: 12px 14px; background: var(--sidebar); border: 1px solid var(--warn); border-radius: 10px; font-size: 13.5px; }
+  .ask h3 { margin: 0 0 4px; font-size: 14px; font-weight: 600; }
+  .ask .path { font: 12.5px/1.5 var(--mono); overflow-wrap: anywhere; }
+  .ask p { margin: 4px 0 0; color: var(--muted); font-size: 12.5px; }
+  .ask pre { margin: 10px 0 0; padding: 8px 10px; max-height: 300px; overflow: auto; background: var(--code-bg); border-radius: 6px; font: 12px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+  .ask .row { margin-top: 12px; flex-wrap: wrap; }
+  .ask img { display: block; margin: 10px 0 0; max-width: 100%; border-radius: 6px; border: 0.5px solid var(--border-strong); }
+  #settings .ask { margin: 10px 0 0; }
+  #control { display: flex; align-items: center; gap: 10px; padding: 8px 16px; background: #3A2320; color: var(--text); border-bottom: 1px solid var(--err); font-size: 13.5px; }
+  #control span { flex: 1; } #control i { width: 9px; height: 9px; border-radius: 50%; background: var(--err); flex: none; }
+  button.red { background: #C2402A; border-color: transparent; color: #fff; } button.red:hover { background: #D14A33; }
+  .card .shot { display: block; width: 100%; margin-top: 8px; border-radius: 6px; border: 0.5px solid var(--border-strong); }
+  .card .red { margin-top: 8px; } .card .count { color: var(--text-2); font-size: 12.5px; font-variant-numeric: tabular-nums; }
+  .plus { color: var(--ok); } .minus { color: var(--err); } .at { color: var(--muted); }
+
+  .round { width: 34px; height: 34px; flex: none; padding: 0; border-radius: 50%; display: grid; place-items: center; }
+  .round svg { width: 16px; height: 16px; }
+  #say { min-height: 20px; margin: 0 4px 6px; font-size: 13px; color: var(--err); }
+
+  aside { width: 340px; flex: none; overflow-y: auto; background: var(--sidebar); border-left: 0.5px solid var(--border); padding: 14px; }
+  aside p { margin: 0; font-size: 13.5px; color: var(--muted); }
+  .card { border: 0.5px solid var(--border-strong); border-radius: 8px; padding: 9px 12px; margin-bottom: 8px; font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; }
+  .card .top { display: flex; align-items: center; gap: 8px; }
+  .card .top b { flex: 1; font-weight: 600; }
+  .card .state { font-size: 12.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .card .state.done { color: var(--ok); } .card .state.failed { color: var(--err); } .card .state.retrying { color: var(--warn); }
+  .card .state.denied, .card .state.expired { color: var(--warn); }
+  .card.sub { margin-left: 16px; }
+  #crew { position: sticky; top: -14px; z-index: 1; display: flex; align-items: center; gap: 10px; margin: 0 -14px 8px; padding: 8px 14px; background: var(--sidebar); font-size: 13px; color: var(--text-2); }
+  #crew[hidden] { display: none; } #crew span { flex: 1; font-variant-numeric: tabular-nums; }
+  .entry { padding: 8px 0; border-top: 0.5px solid var(--border); font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; }
+  .entry .top { display: flex; align-items: center; gap: 8px; } .entry b { flex: 1; font-weight: 600; } .entry time { color: var(--muted); font-size: 12px; }
+  .entry .path { font: 12px/1.45 var(--mono); color: var(--text-2); } .entry .result { color: var(--muted); font-size: 12.5px; }
+  .entry.failed .result { color: var(--err); } .entry.denied .result { color: var(--warn); }
+  .entry button { padding: 1px 10px; font-size: 12.5px; }
+  aside .switch { margin-bottom: 12px; }
+  .card .state.running { color: var(--text); }
+  .card .tag { color: var(--warn); font-size: 12.5px; }
+  .card .model, .card .note, .card .log { color: var(--muted); font-size: 12.5px; }
+  .card .task { color: var(--text-2); }
+  .card .log { margin: 4px 0 0; padding-left: 16px; }
+  .card pre { margin: 6px 0 0; font: 12px/1.45 var(--mono); color: var(--text-2); white-space: pre-wrap; max-height: 5.8em; overflow: hidden; }
+  .card.open pre { max-height: 340px; overflow-y: auto; }
+  .card .more { margin-top: 4px; padding: 0; border: 0; font-size: 12.5px; color: var(--muted); }
+  .card .more:hover { background: none; color: var(--text); }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--border-strong); flex: none; }
+  .dot.running, .dot.retrying { background: var(--text); animation: pulse 1.2s ease-in-out infinite; }
+  .dot.retrying { background: var(--warn); } .dot.done { background: var(--ok); } .dot.failed { background: var(--err); } .dot.expired { background: var(--warn); }
+  @keyframes pulse { 50% { opacity: .3; } }
+
+  dialog { width: min(640px, calc(100vw - 32px)); max-height: calc(100vh - 48px); padding: 0; color: var(--text); background: var(--sidebar); border: 0.5px solid var(--border-strong); border-radius: 12px; box-shadow: var(--shadow); }
+  dialog::backdrop { background: rgba(0,0,0,.55); }
+  .sheet { padding: 18px 20px 20px; }
+  .sheet > header { padding: 0 0 6px; border: 0; } .sheet > header h2 { flex: 1; margin: 0; font-size: 16px; }
+  .sheet section { padding: 14px 0; border-top: 0.5px solid var(--border); }
+  .sheet h3 { margin: 0 0 2px; font-size: 14px; font-weight: 600; }
+  .sheet p { margin: 0 0 8px; font-size: 13px; color: var(--muted); }
+  .sheet input, .sheet textarea, .sheet select { width: 100%; background: var(--surface); border: 0.5px solid var(--border-strong); border-radius: 6px; padding: 7px 10px; font-size: 13.5px; }
+  .sheet textarea { resize: vertical; }
+  .row { display: flex; gap: 8px; align-items: center; } .row input { flex: 1; } .row + .row, .role + .row { margin-top: 10px; }
+  .role { display: grid; grid-template-columns: 92px 1fr; gap: 8px; align-items: start; margin-top: 8px; font-size: 13.5px; }
+  .role span { padding-top: 7px; color: var(--text-2); } .role textarea { font: 12.5px/1.5 var(--mono); }
+  #rpm, #agents, #webMax { flex: 0 0 80px; }
+  #scSteps, #scSecs { flex: 0 0 80px; } #scMode, #scAsk { flex: 0 1 270px; margin-left: auto; } #scBox .row label { flex: 1; } #scSure + .row { margin-top: 10px; }
+  #webOn, #scKeep, #scThink { flex: 0 0 auto; width: 18px; height: 18px; margin: 0; accent-color: var(--text); }
+  .msg { font-size: 13px; color: var(--muted); } .msg.bad { color: var(--err); } .msg.good { color: var(--ok); }
+  .notes { margin: 10px 0 0; padding: 0; list-style: none; max-height: 220px; overflow-y: auto; font-size: 13.5px; }
+  .notes li { display: flex; gap: 8px; align-items: start; padding: 7px 0; border-top: 0.5px solid var(--border); }
+  .notes span { flex: 1; white-space: pre-wrap; overflow-wrap: anywhere; } .notes button { padding: 1px 8px; font-size: 12.5px; }
+
+  #earlier { align-self: center; color: var(--muted); }
+
+  /* Second Brain. Branch colours: a palette checked for this dark background; every branch also has its own marker shape and a label. */
+  #brain { flex: 1; min-height: 0; display: flex; --c0: #338ced; --c1: #e76624; --c2: #00a888; --c3: #d28e05; --c4: #e24d8b; --c5: #0aac23; --c6: #9887ef; --c7: #eb6263; --none: #8a8a8a; }
+  #brain input, #brain textarea { width: 100%; background: var(--surface); border: 0.5px solid var(--border-strong); border-radius: 6px; padding: 7px 10px; font-size: 13.5px; }
+  .shelf { width: 300px; flex: none; display: flex; flex-direction: column; gap: 8px; padding: 14px 0 0 14px; border-right: 0.5px solid var(--border); }
+  .shelf > :not(ul) { margin-right: 14px; }
+  #brain .shelf > input { width: auto; }
+  #noteCount { margin-top: 0; margin-bottom: 0; font-size: 12.5px; color: var(--muted); }
+  #noteList { flex: 1; margin: 0; padding: 0 8px 12px 0; list-style: none; overflow-y: auto; }
+  #noteList button { display: flex; gap: 9px; align-items: flex-start; width: 100%; padding: 8px; border: 0; border-radius: 8px; text-align: left; font-size: 13.5px; line-height: 1.4; }
+  #noteList button[aria-pressed=true] { background: var(--surface-2); }
+  #noteList .text { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; min-width: 0; }
+  .mark { width: 12px; height: 12px; flex: none; margin-top: 3.5px; overflow: visible; }
+  .stage { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+  .tools { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 12px 14px 0; }
+  .tools p { flex: 1 1 240px; margin: 0; font-size: 12.5px; color: var(--muted); }
+  #rough { margin: 10px 14px 0; padding: 8px 12px; border: 0.5px solid var(--warn); border-radius: 8px; font-size: 13px; color: var(--text-2); }
+  #legend { display: flex; flex-wrap: wrap; gap: 4px; padding: 10px 14px 0; }
+  #legend button { display: flex; align-items: center; gap: 7px; min-height: 28px; padding: 2px 10px; font-size: 12.5px; color: var(--text-2); }
+  #legend button[aria-pressed=true] { background: var(--surface-2); color: var(--text); border-color: var(--focus-line); }
+  #legend .mark { margin: 0; } #legend i { font-style: normal; color: var(--muted); }
+  .plane { flex: 1; min-height: 0; display: flex; }
+  .canvas { flex: 1; min-width: 0; position: relative; overflow: hidden; }
+  #map { position: absolute; inset: 0; width: 100%; height: 100%; cursor: grab; touch-action: none; user-select: none; }
+  #map.drag { cursor: grabbing; }
+  #map .scale { transform: scale(var(--k)); }
+  #map .branch { stroke: var(--border-strong); stroke-width: calc(1px * var(--k)); }
+  #map .near { stroke: var(--text); stroke-width: calc(1.2px * var(--k)); stroke-dasharray: calc(3px * var(--k)) calc(3px * var(--k)); }
+  #map text { font-size: 12.5px; fill: var(--text); text-anchor: middle; paint-order: stroke; stroke: var(--bg); stroke-width: 4px; stroke-linejoin: round; pointer-events: none; }
+  #map .node { cursor: pointer; } #map .hit { fill: transparent; }
+  #map .node path { stroke: var(--bg); stroke-width: 2px; }
+  #map .node.on path { stroke: var(--text); }
+  #map .dim { opacity: .16; }
+  #nothing { position: absolute; inset: 0; display: grid; place-content: center; padding: 24px; text-align: center; color: var(--muted); }
+  #nothing b { color: var(--text); font-size: 17px; }
+  #tip { position: absolute; z-index: 2; max-width: 280px; padding: 7px 10px; background: var(--surface); border: 0.5px solid var(--border-strong); border-radius: 8px; box-shadow: var(--shadow); font-size: 12.5px; line-height: 1.4; pointer-events: none; overflow-wrap: anywhere; }
+  #tip small { display: block; color: var(--muted); font-size: 12px; }
+  #detail { width: 320px; flex: none; margin: 12px 14px 14px 0; padding: 14px; overflow-y: auto; background: var(--sidebar); border: 0.5px solid var(--border-strong); border-radius: 10px; font-size: 13.5px; }
+  #detail .where { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--text-2); } #detail .where span { flex: 1; } #detail .where .mark { margin: 0; }
+  #detail .full { margin: 10px 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14.5px; }
+  #detail h3 { margin: 16px 0 4px; font-size: 13px; font-weight: 600; } #detail p { margin: 0 0 6px; font-size: 12.5px; color: var(--muted); }
+  #detail canvas { display: block; width: 100%; height: 34px; background: var(--code-bg); border-radius: 4px; }
+  .kin { display: block; width: 100%; padding: 7px 8px; border: 0; border-radius: 6px; text-align: left; font-size: 13px; line-height: 1.4; }
+  .kin .meter { display: flex; align-items: center; gap: 8px; margin-top: 4px; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .kin .meter i { flex: 1; height: 4px; border-radius: 2px; background: linear-gradient(var(--text-2), var(--text-2)) 0 / var(--w) 100% no-repeat var(--surface); }
+  .kin span { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+
+  @media (max-width: 1100px) { .shelf { width: 250px; } #detail { width: 270px; } }
+  @media (max-width: 860px) {
+    #brain { flex-direction: column; overflow-y: auto; } .shelf { width: auto; max-height: 40%; flex: none; border-right: 0; border-bottom: 0.5px solid var(--border); }
+    .stage { flex: 1 0 460px; } .plane { flex-direction: column; } .canvas { min-height: 260px; } #detail { width: auto; max-height: 50%; margin: 0 14px 14px; }
+    aside { position: fixed; inset: 47px 0 0 auto; width: min(340px, 100vw); box-shadow: var(--shadow); z-index: 1; }
+    .bar { display: none; }
+  }
+  @media (max-width: 560px) { h1 { visibility: hidden; } #msgs { padding: 16px 12px 8px; } #form { padding: 0 12px 12px; } .role { grid-template-columns: 1fr; gap: 0; } }
+  @media (prefers-reduced-motion: reduce) { .dot { animation: none !important; } }
+</style>
+</head>
+<body>
+<nav id="nav" aria-label="Sections">
+  <button id="fold" aria-label="Fold the sidebar" title="Fold the sidebar"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg></button>
+  <button data-view="chat" title="Chat" aria-current="page"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11.5a7.5 7.5 0 0 1-11 6.6L4 20l1.9-4.6A7.5 7.5 0 1 1 20 11.5Z"/></svg><span>Chat</span></button>
+  <button data-view="brain" title="Second Brain"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="2.6"/><circle cx="5" cy="6" r="1.8"/><circle cx="19" cy="7" r="1.8"/><circle cx="6" cy="19" r="1.8"/><circle cx="18" cy="18" r="1.8"/><path d="m6.4 7.2 3.5 3M17.4 8.1l-3.2 2.4M7.3 17.7l2.8-3.8M16.7 16.7l-2.8-2.9"/></svg><span>Second Brain</span></button>
+</nav>
+<div id="page">
+<header>
+  <h1>Nvidia Orchestration Room</h1>
+  <div class="rate" title="NVIDIA requests in the last 60 seconds"><span id="rate">0 of 40 per minute</span><span class="bar"><i id="rateBar"></i></span></div>
+  <button id="stepsBtn" aria-expanded="true" aria-controls="side">Steps</button>
+  <button id="clearBtn" title="Forgets the whole conversation, older topics included, and saved results. The Second Brain stays.">Clear chat</button>
+  <button id="setBtn">Settings</button>
+</header>
+<div id="control" role="alert" hidden><i></i><span></span><button class="red" type="button" id="controlStop">Stop</button></div>
+<main>
+  <div id="chat">
+    <div id="scroll"><div id="msgs"><div id="empty"><b>Give the room a job</b><span id="hint">The main brain answers, and calls a coding or reasoning model when it needs one.</span></div></div></div>
+    <form id="form">
+      <div id="say" role="status"></div>
+      <div class="composer stack">
+        <div class="chips" id="chips" hidden></div>
+        <button class="icon" id="attach" type="button" aria-label="Attach files" title="Attach files (or drop or paste them)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m21 11.5-8.6 8.6a5.6 5.6 0 0 1-8-8l8.7-8.6a3.8 3.8 0 0 1 5.3 5.3l-8.6 8.6a1.9 1.9 0 0 1-2.7-2.7l8-7.9"/></svg></button>
+        <input type="file" id="pick" multiple hidden>
+        <textarea id="q" rows="1" placeholder="Give the room a job" aria-label="Your job"></textarea>
+        <button class="main round" id="send" aria-label="Send"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 13V3M3.5 7.5 8 3l4.5 4.5"/></svg></button>
+        <button class="main round" id="stop" type="button" aria-label="Stop" hidden><svg viewBox="0 0 16 16" fill="currentColor"><rect x="4" y="4" width="8" height="8" rx="1.5"/></svg></button>
+      </div>
+      <div class="access">
+        <span id="accessLabel">File access</span>
+        <div class="switch" id="mode" role="radiogroup" aria-labelledby="accessLabel"><button type="button" role="radio" data-mode="manual">Manual</button><button type="button" role="radio" class="auto" data-mode="auto">Auto</button></div>
+        <span id="modeHint"></span>
+      </div>
+    </form>
+  </div>
+  <aside id="side" aria-label="Steps and file activity">
+    <div class="switch" role="tablist"><button type="button" role="tab" id="tabSteps" aria-controls="steps" aria-selected="true">Steps</button><button type="button" role="tab" id="tabLog" aria-controls="log" aria-selected="false">File activity</button></div>
+    <div id="steps" role="tabpanel" aria-labelledby="tabSteps"><div id="crew" hidden><span role="status"></span><button type="button" id="crewStop" title="Cancels all sub-agents. The main brain then answers with what there is.">Stop sub-agents</button></div><p id="noSteps">Each step shows here while a job runs.</p><div id="cards"></div></div>
+    <div id="log" role="tabpanel" aria-labelledby="tabLog" hidden><p id="noLog">Everything the AI does with files on this PC shows here.</p><div class="msg bad" id="logMsg" role="status"></div><div id="entries"></div></div>
+  </aside>
+</main>
+<section id="brain" aria-label="Second Brain" hidden>
+  <div class="shelf">
+    <form class="row" id="addNote"><input id="note" placeholder="Something to remember" aria-label="New note" maxlength="1200" autocomplete="off"><button>Add</button></form>
+    <input id="find" type="search" placeholder="Search, or #branch" aria-label="Search notes" autocomplete="off">
+    <div class="msg" id="noteMsg" role="status"></div>
+    <p id="noteCount"></p>
+    <ul id="noteList"></ul>
+  </div>
+  <div class="stage">
+    <div class="tools">
+      <div class="switch" role="tablist" aria-label="View"><button type="button" role="tab" id="tabTree" aria-selected="true">Branches</button><button type="button" role="tab" id="tabFlat" aria-selected="false">Embeddings</button></div>
+      <p id="about"></p>
+      <button id="fit" title="Show everything (or double-click the map)">Fit</button>
+    </div>
+    <div id="rough" hidden></div>
+    <div id="legend" role="group" aria-label="Branches"></div>
+    <div class="plane">
+      <div class="canvas" id="canvas"><svg id="map" role="img" aria-label="Map of the notes. The list on the left has the same notes."></svg><div id="nothing" hidden><b>No notes yet</b>Facts you tell the AI are saved here by themselves.</div><div id="tip" hidden></div></div>
+      <div id="detail" role="region" aria-label="Selected note" hidden></div>
+    </div>
+  </div>
+</section>
+</div>
+
+<dialog id="settings" aria-labelledby="setTitle"><div class="sheet">
+  <header><h2 id="setTitle">Settings</h2><button id="closeBtn">Close</button></header>
+  <section>
+    <h3>NVIDIA key</h3>
+    <p>Free keys from build.nvidia.com are for testing and evaluation only. The key is kept in Windows' own password store (Credential Manager).</p>
+    <div class="row"><input id="key" type="password" placeholder="nvapi-..." autocomplete="off" aria-label="NVIDIA key"><button class="main" id="keyBtn">Save key</button></div>
+    <div class="msg" id="keyMsg" role="status"></div>
+  </section>
+  <section>
+    <h3>File access</h3>
+    <p>The AI can use every folder and drive on this PC. Manual asks before every action. Auto does not ask, except before changes to this app's own program files, .git and PowerShell folders. What it reads is sent to NVIDIA to answer you.</p>
+    <p id="denyLabel">Folders the AI may not touch (optional):</p>
+    <ul class="notes" id="folders"></ul>
+    <div class="row"><input id="folder" placeholder="C:\Users\..." aria-label="Folder the AI may not touch" spellcheck="false"><button id="folderBtn">Add</button><button id="browseBtn">Browse</button></div>
+    <p id="backups" style="margin: 10px 0 0"></p>
+    <div class="msg" id="fileMsg" role="status"></div>
+  </section>
+  <section>
+    <h3>Web search</h3>
+    <p>The models search the web when they think it helps, and name their sources. The search words go to DuckDuckGo, or to Bing News and Wikipedia when that fails. No key is needed.</p>
+    <div class="row"><label for="webOn">Let the models search the web</label><input id="webOn" type="checkbox"></div>
+    <div class="row"><label for="webMax">Searches per message (1 to 20)</label><input id="webMax" type="number" min="1" max="20"></div>
+    <div class="msg" id="webMsg" role="status"></div>
+  </section>
+  <section id="scBox">
+    <h3>Screen control</h3>
+    <p>Off by default. The AI works in one window at a time. A picture of that window, the names of its buttons, its texts and the titles of your other windows are sent to NVIDIA. It can never use this app, terminals, Task Manager or Windows security prompts. Passwords are never typed.</p>
+    <div class="row"><label for="scMode">The AI may</label><select id="scMode"><option value="off">do nothing on the screen (off)</option><option value="look">only look at windows</option><option value="control">look, click and type</option></select></div>
+    <div class="ask" id="scSure" role="group" aria-label="Turn on control" hidden>
+      <h3>Let the AI click and type in your apps?</h3>
+      <p>It asks before it sends, buys, deletes, installs or closes something, and before clicks it cannot name. It can still make mistakes, and text on a page could try to mislead it. To stop it at any time, press Ctrl+Alt+Pause or Ctrl+Alt+Esc, or use the red Stop button.</p>
+      <div class="row"><button class="main" type="button" id="scYes">Turn on control</button><button type="button" id="scNo">Cancel</button></div>
+    </div>
+    <div class="row"><label for="scAsk">Ask me</label><select id="scAsk"><option value="risky">before risky actions</option><option value="every">before every action</option></select></div>
+    <div class="row"><label for="scSteps">Steps per task (1 to 60)</label><input id="scSteps" type="number" min="1" max="60"></div>
+    <div class="row"><label for="scSecs">Seconds per task (30 to 900)</label><input id="scSecs" type="number" min="30" max="900"></div>
+    <div class="row"><label for="scThink">Let the model think longer (slower)</label><input id="scThink" type="checkbox"></div>
+    <div class="row"><label for="scKeep">Keep the pictures on this PC for a day</label><input id="scKeep" type="checkbox"></div>
+    <p id="scDenyLabel" style="margin-top: 12px">Other programs the AI may not touch, one per line:</p>
+    <textarea id="scDeny" rows="2" placeholder="spotify.exe" aria-labelledby="scDenyLabel" spellcheck="false"></textarea>
+    <p style="margin: 8px 0 0"><a href="/api/screen/audit" target="_blank" rel="noopener">Show the log of what it did</a></p>
+    <div class="msg" id="scMsg" role="status"></div>
+  </section>
+  <section>
+    <h3>Models</h3>
+    <p>One model per line. The first is used; the others are fallbacks.</p>
+    <div id="roles"></div>
+    <div class="row"><label for="rpm">Requests per minute</label><input id="rpm" type="number" min="1" max="1000"></div>
+    <div class="row"><label for="agents">Sub-agents at the same time (1 to 6)</label><input id="agents" type="number" min="1" max="6"></div>
+    <div class="row"><button class="main" id="modelBtn">Save</button><button id="checkBtn">Check models</button><span class="msg" id="modelMsg" role="status"></span></div>
+  </section>
+</div></dialog>
+
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+const ROLES = { brain: 'Main brain', coder: 'Coding', reasoner: 'Reasoning', summary: 'Topics, notes', vision: 'Pictures', embed: 'Embeddings', memory: 'Notes', files: 'Files', agent: 'Sub-agent', topic: 'Topic', threads: 'Older chat', web: 'Web', screen: 'Screen',
+  router: 'Router', thinker: 'Thinker', bulk: 'Bulk', checker: 'Checker' };  // the last four only occur in older saved chats
+const STATES = { waiting: 'waiting', queued: 'in line', expired: 'out of time', running: 'running', retrying: 'retrying', done: 'done', failed: 'failed', stopped: 'stopped', denied: 'denied' };
+
+async function api(path, body) {
+  let r, data;
+  try {
+    r = await fetch(path, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : undefined);
+    data = await r.json();
+  } catch { throw new Error('The app is not answering. Start it again.'); }
+  if (!r.ok) throw new Error(data.error || 'Something went wrong.');
+  return data;
+}
+
+/* ---------- Markdown: everything is escaped first, then a small set of marks becomes HTML ---------- */
+const esc = s => s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+function inline(s) {
+  const kept = [], keep = h => '\u0001' + (kept.push(h) - 1) + '\u0002';
+  s = esc(s.replace(/[\u0001\u0002]/g, ''))
+    .replace(/(`+)(.+?)\1/g, (_, t, c) => keep('<code>' + c.trim() + '</code>'))
+    .replace(/\[([^\]]+)\]\((https?:\/\/(?:[^\s()]|\([^\s()]*\))+)\)|(?<![\w/])https?:\/\/(?:(?!&(?:lt|gt|quot|#39);)[^\s()\u0001\u0002]|\([^\s()]*\))+/g, (all, t, u) => {
+      const tail = t ? '' : all.match(/[.,;:!?*_\]]*$/)[0], to = u || all.slice(0, all.length - tail.length);
+      return keep(`<a href="${to}" target="_blank" rel="noopener noreferrer">`) + (t || keep(to)) + keep('</a>') + tail;
+    })
+    .replace(/\*\*(?=\S)(.+?)\*\*/g, '<strong>$1</strong>')
+    .replace(/(^|[^\w*])\*(?=[^\s*])(.+?)\*(?![\w*])/g, '$1<em>$2</em>')
+    .replace(/(^|[^\w])_(?=\S)(.+?)_(?!\w)/g, '$1<em>$2</em>')
+    .replace(/~~(.+?)~~/g, '<del>$1</del>');
+  return s.replace(/\u0001(\d+)\u0002/g, (_, i) => kept[i]);
+}
+const ITEM = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/;
+const START = /^(\s*(```|~~~)|#{1,6}\s|\s*>|\s*([-*+]|\d+[.)])\s|\s*([-*_])(\s*\4){2,}\s*$)/;
+const cells = l => l.trim().replace(/^\||\|$/g, '').split(/(?<!\\)\|/).map(c => inline(c.trim().replace(/\\\|/g, '|')));
+
+function list(rows) {  // rows: [indent, numbered, text, start]
+  let out = '', i = 0;
+  const [base, numbered, , start] = rows[0];
+  while (i < rows.length) {
+    let j = i + 1;
+    while (j < rows.length && rows[j][0] > base + 1) j++;
+    out += '<li>' + inline(rows[i][2]).replace(/\n/g, '<br>') + (j > i + 1 ? list(rows.slice(i + 1, j)) : '') + '</li>';
+    i = j;
+  }
+  return numbered ? `<ol start="${start}">${out}</ol>` : `<ul>${out}</ul>`;
+}
+
+function md(src) {
+  const L = src.replace(/\r/g, '').split('\n');
+  let h = '', i = 0, m;
+  while (i < L.length) {
+    const l = L[i];
+    if (!l.trim()) { i++; continue; }
+    if ((m = l.match(/^\s*(```+|~~~+)/))) {
+      const code = [];
+      for (i++; i < L.length && !L[i].trim().startsWith(m[1]); i++) code.push(L[i]);
+      i++;
+      h += '<div class="code"><button type="button" data-copy>Copy</button><pre><code>' + esc(code.join('\n')) + '</code></pre></div>';
+    } else if ((m = l.match(/^(#{1,6})\s+(.*)$/))) {
+      const n = Math.min(m[1].length, 4);
+      h += `<h${n}>${inline(m[2].replace(/\s#+\s*$/, ''))}</h${n}>`; i++;
+    } else if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(l)) { h += '<hr>'; i++;
+    } else if (/^\s*>/.test(l)) {
+      const q = [];
+      for (; i < L.length && /^\s*>/.test(L[i]); i++) q.push(L[i].replace(/^\s*>\s?/, ''));
+      h += '<blockquote>' + md(q.join('\n')) + '</blockquote>';
+    } else if (l.includes('|') && /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/.test(L[i + 1] || '') && L[i + 1].includes('-')) {
+      h += '<div class="table"><table><tr>' + cells(l).map(c => `<th>${c}</th>`).join('') + '</tr>';
+      for (i += 2; i < L.length && L[i].includes('|'); i++) h += '<tr>' + cells(L[i]).map(c => `<td>${c}</td>`).join('') + '</tr>';
+      h += '</table></div>';
+    } else if (ITEM.test(l)) {
+      const rows = [];
+      for (; i < L.length; i++) {
+        if ((m = L[i].match(ITEM))) {
+          const numbered = /\d/.test(m[2]), indent = m[1].replace(/\t/g, '    ').length;
+          if (rows.length && indent <= rows[0][0] + 1 && numbered !== rows[0][1]) break;
+          rows.push([indent, numbered, m[3], parseInt(m[2]) || 1]);
+        } else if (L[i].trim() && /^\s{2,}/.test(L[i]) && !/^\s*(```|~~~)/.test(L[i])) rows[rows.length - 1][2] += '\n' + L[i].trim();
+        else if (!L[i].trim() && ITEM.test(L[i + 1] || '')) continue;
+        else break;
+      }
+      h += list(rows);
+    } else {
+      const p = [l];
+      for (i++; i < L.length && L[i].trim() && !START.test(L[i]); i++) p.push(L[i]);
+      h += '<p>' + inline(p.join('\n')).replace(/\n/g, '<br>') + '</p>';
+    }
+  }
+  return h;
+}
+
+/* ---------- step cards: built once, then only changed parts are touched ---------- */
+function card(s) {
+  const c = el('div', s.parent ? 'card sub' : 'card'), top = el('div', 'top');
+  const p = { dot: el('span', 'dot'), name: el('b'), tag: el('span', 'tag'), state: el('span', 'state'), model: el('div', 'model'), task: el('div', 'task'),
+              count: el('div', 'count'), shot: el('img', 'shot'), stop: el('button', 'red', 'Stop screen control'), note: el('div', 'note'), log: el('ul', 'log'), out: el('pre'), more: el('button', 'more', 'Show all') };
+  p.more.type = 'button';
+  p.more.onclick = () => { p.more.textContent = c.classList.toggle('open') ? 'Show less' : 'Show all'; };
+  top.append(p.dot, p.name, p.tag, p.state);
+  p.shot.alt = 'The window the AI is looking at'; p.shot.hidden = p.stop.hidden = true; p.stop.type = 'button'; p.stop.onclick = stopScreen;
+  c.append(top, p.model, p.task, p.count, p.note, p.shot, p.stop, p.log, p.out, p.more);
+  const data = { output: '' };
+  const put = (e, t) => { if (e.textContent !== t) e.textContent = t; e.hidden = !t; };
+  const fit = () => { p.out.hidden = !data.output; p.more.hidden = data.output.length < 200 && data.output.split('\n').length < 5; };
+  const api = {
+    el: c, data,
+    set(v) {
+      Object.assign(data, v);
+      const n = data.title || (/^\d/.test(data.id) ? 'Step ' + data.id + ': ' + ROLES[data.role].toLowerCase() : ROLES[data.role] || data.role);
+      p.dot.className = 'dot ' + data.status; p.state.className = 'state ' + data.status;
+      put(p.name, n); put(p.tag, data.retries && data.status !== 'retrying' ? 'retried' : ''); put(p.model, data.model); put(p.note, data.note);
+      put(p.task, data.task + (data.deps && data.deps.length ? ' (after step ' + data.deps.join(', ') + ')' : ''));
+      put(p.count, data.count ? data.count + (data.tokens ? ', about ' + (data.tokens < 1000 ? data.tokens : Math.round(data.tokens / 1000) + ' thousand') + ' tokens' : '') : '');
+      p.stop.hidden = !data.screen || !LIVE.includes(data.status); if (p.stop.hidden) p.shot.hidden = true;
+      p.log.hidden = !data.log.length; p.log.replaceChildren(...data.log.map(t => el('li', '', t)));
+      if ('output' in v) p.out.textContent = v.output;
+      fit(); if ('output' in v) p.out.scrollTop = 0; api.tick();
+    },
+    shot(url) { p.shot.hidden = !url || p.stop.hidden; if (url && p.shot.src !== url) p.shot.src = url; },
+    add(t) { data.output += t; p.out.append(t); if (!c.classList.contains('open')) p.out.scrollTop = p.out.scrollHeight; fit(); },
+    tick() {
+      const live = data.status === 'running' || data.status === 'retrying';
+      if (live && !data.t0) data.t0 = Date.now();
+      const secs = live ? Math.floor((Date.now() - data.t0) / 1000) : data.secs;
+      put(p.state, STATES[data.status] + (data.cached ? ', saved result' : '') + (secs ? ' ' + secs + ' s' : ''));
+    },
+  };
+  api.set(s);
+  return api;
+}
+
+/* The cards of a sub-agent's own tools go right below it. */
+const nested = steps => steps.filter(s => !s.parent).flatMap(s => [s, ...steps.filter(k => k.parent === s.id)]);
+function workView(steps) {
+  const d = el('details', 'work'), sum = el('summary', '', 'Show work');
+  d.append(sum);
+  d.ontoggle = () => {
+    sum.textContent = d.open ? 'Hide work' : 'Show work';
+    if (d.open && d.children.length === 1) d.append(...nested(steps).map(s => card(s).el));
+  };
+  return d;
+}
+
+/* ---------- chat ---------- */
+const scroll = $('scroll');
+const nearEnd = () => scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 90;
+const toEnd = () => { scroll.scrollTop = scroll.scrollHeight; };
+const sizeText = n => n < 1024 ? n + ' bytes' : n < 1048576 ? Math.round(n / 1024) + ' KB' : (n / 1048576).toFixed(1) + ' MB';
+function chip(f) {  // f: { name, kind, size, thumb, note }
+  const c = el('div', 'chip'), info = el('div');
+  if (f.thumb && f.thumb.startsWith('data:image/')) { const i = el('img'); i.src = f.thumb; i.alt = ''; c.append(i); }
+  else c.append(el('span', 'kind', (f.name.match(/\.(\w{1,5})$/) || [, 'file'])[1].toUpperCase()));
+  info.append(el('b', '', f.name), el('small', '', f.note || sizeText(f.size)));
+  c.title = f.name; c.append(info);
+  return c;
+}
+let into = $('msgs');  // where messages are added; earlier ones are first put together outside the page
+function addUser(text, files) {
+  $('empty').hidden = true;
+  if (files && files.length) { const box = el('div', 'chips sent'); box.append(...files.map(chip)); into.append(box); if (!text) box.style.marginBottom = 0; }
+  if (text) into.append(el('div', 'user', text));
+}
+
+/* ---------- attached files: read by the app as soon as they are added, sent with the next message ---------- */
+const MAX_MB = 20, MAX_FILES = 8;
+let waiting = [];  // { name, size, id, thumb, note, state: 'busy' | 'ok' | 'bad' }
+function showChips() {
+  $('chips').hidden = !waiting.length;
+  $('chips').replaceChildren(...waiting.map(f => {
+    const c = chip({ ...f, note: f.state === 'busy' ? 'Reading...' : f.note }), x = el('button', '', '\u00d7');
+    if (f.state === 'bad') c.classList.add('bad');
+    if (f.note) c.title = f.name + ': ' + f.note;
+    x.type = 'button'; x.setAttribute('aria-label', 'Remove ' + f.name);
+    x.onclick = () => { waiting = waiting.filter(w => w !== f); showChips(); $('q').focus(); };
+    c.append(x);
+    return c;
+  }));
+}
+async function addFiles(list) {
+  say('');
+  for (const file of [...list]) {
+    if (waiting.length >= MAX_FILES) { say('At most ' + MAX_FILES + ' files fit in one message.'); break; }
+    const f = { name: file.name || 'pasted image.png', size: file.size, thumb: '', note: '', state: 'busy' };
+    waiting.push(f);
+    if (file.size > MAX_MB * 1048576) { f.state = 'bad'; f.note = 'Too big. The limit is ' + MAX_MB + ' MB.'; continue; }
+    send(f, file);
+  }
+  showChips();
+}
+async function send(f, file) {
+  try {
+    const r = await fetch('/api/attach?name=' + encodeURIComponent(f.name), { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: file });
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error || 'This file could not be read.');
+    Object.assign(f, d, { state: 'ok' });
+  } catch (err) { f.state = 'bad'; f.note = err instanceof TypeError ? 'This file could not be read. Folders cannot be attached.' : err.message; }
+  showChips();
+}
+$('attach').onclick = () => $('pick').click();
+$('pick').onchange = () => { addFiles($('pick').files); $('pick').value = ''; };
+$('q').addEventListener('paste', e => { if (e.clipboardData.files.length) { e.preventDefault(); addFiles(e.clipboardData.files); } });
+let dragDepth = 0;
+const hasFiles = e => e.dataTransfer && [...e.dataTransfer.types].includes('Files');
+addEventListener('dragenter', e => { if (hasFiles(e)) { dragDepth++; document.body.classList.add('drop'); } });
+addEventListener('dragleave', e => { if (hasFiles(e) && --dragDepth <= 0) { dragDepth = 0; document.body.classList.remove('drop'); } });
+addEventListener('dragover', e => { if (hasFiles(e)) e.preventDefault(); });
+addEventListener('drop', e => { if (!hasFiles(e)) return; e.preventDefault(); dragDepth = 0; document.body.classList.remove('drop'); addFiles(e.dataTransfer.files); });
+
+/* ---------- file access: mode, approval cards, activity log ---------- */
+let access = { mode: 'manual', deny: [] };
+function showAccess(a) {
+  access = a;
+  document.querySelectorAll('#mode button').forEach(b => { const on = b.dataset.mode === a.mode; b.setAttribute('aria-checked', on); b.tabIndex = on ? 0 : -1; });
+  $('modeHint').textContent = a.mode === 'manual' ? 'The AI asks before every file action.'
+    : 'The AI works anywhere on this PC without asking.';
+  $('folders').replaceChildren(...a.deny.map(f => {
+    const li = el('li'), b = el('button', '', 'Remove');
+    b.type = 'button'; b.onclick = () => setAccess({ deny: access.deny.filter(x => x !== f) });
+    li.append(el('span', '', f), b);
+    return li;
+  }));
+}
+async function setAccess(change) {
+  try { showAccess((await api('/api/files', change)).files); tell('fileMsg', ''); say(''); return true; }
+  catch (err) { showAccess(access); $('settings').open ? tell('fileMsg', err.message, 'bad') : say(err.message); }
+}
+$('mode').onclick = e => { const b = e.target.closest('button'); if (b && b.dataset.mode !== access.mode) setAccess({ mode: b.dataset.mode }); };
+$('mode').onkeydown = async e => {
+  if (!/^Arrow/.test(e.key)) return;
+  e.preventDefault();
+  await setAccess({ mode: access.mode === 'auto' ? 'manual' : 'auto' });
+  document.querySelector('#mode [aria-checked=true]').focus();
+};
+const DONE = { done: '', failed: '', denied: '', undone: 'Taken back', started: 'Did not finish' };
+let entries = [];
+function showLog(list) {
+  entries = list;
+  $('noLog').hidden = !!list.length;
+  $('entries').replaceChildren(...list.slice().reverse().map(e => {
+    const box = el('div', 'entry ' + e.state), top = el('div', 'top'), when = new Date(e.t * 1000), time = el('time');
+    time.textContent = (when.toDateString() === new Date().toDateString() ? '' : when.toLocaleDateString() + ' ') + when.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    time.dateTime = when.toISOString();
+    top.append(el('b', '', e.action), time);
+    if (e.undo) {
+      const b = el('button', '', 'Undo');
+      b.type = 'button'; b.setAttribute('aria-label', 'Undo: ' + e.action + ' ' + e.path);
+      b.onclick = async () => { b.disabled = true; $('logMsg').textContent = ''; try { showLog((await api('/api/undo', { id: e.id })).filelog); } catch (err) { $('logMsg').textContent = err.message; b.disabled = false; } };
+      top.append(b);
+    }
+    box.append(top, el('div', 'path', e.path + (e.to ? ' \u2192 ' + e.to : '')), el('div', 'result', DONE[e.state] || e.result));
+    return box;
+  }));
+}
+function tab(log) {
+  $('tabSteps').setAttribute('aria-selected', !log); $('tabLog').setAttribute('aria-selected', log);
+  $('steps').hidden = log; $('log').hidden = !log;
+}
+$('tabSteps').onclick = () => tab(false);
+$('tabLog').onclick = () => tab(true);
+
+function askCard(jobId, a) {
+  const box = el('div', 'ask'), row = el('div', 'row'), yes = el('button', 'main', 'Allow'), no = el('button', '', 'Deny'), app = el('button', '', 'Allow this app for this task'), msg = el('span', 'msg bad');
+  box.setAttribute('role', 'group'); box.setAttribute('aria-label', 'Permission: ' + a.title);
+  box.append(el('h3', '', a.title + '?'), el('div', 'path', a.path));
+  if (a.to) box.append(el('div', 'path', '\u2192 ' + a.to));
+  if (a.note) box.append(el('p', '', a.note));
+  if (a.kind === 'screen') {
+    if (a.preview) { const im = el('img'); im.src = a.preview; im.alt = 'The place on the screen'; box.append(im); }
+  } else if (a.preview) {
+    const pre = el('pre'); pre.tabIndex = 0;
+    if (a.kind === 'diff') for (const l of a.preview.split('\n')) pre.append(el('span', l[0] === '+' ? 'plus' : l[0] === '-' ? 'minus' : l[0] === '@' ? 'at' : '', l + '\n'));
+    else pre.textContent = a.preview;
+    box.append(pre);
+  }
+  box.append(el('p', '', a.why));
+  const reply = async (allow, whole = false) => {
+    yes.disabled = no.disabled = app.disabled = true;
+    try { await api('/api/approve', { id: jobId, ask: a.id, allow, app: whole }); } catch (err) { msg.textContent = err.message; yes.disabled = no.disabled = app.disabled = false; }
+  };
+  yes.type = no.type = 'button'; yes.onclick = () => reply(true); no.onclick = () => reply(false);
+  app.type = 'button'; app.onclick = () => reply(true, true); app.hidden = !a.app;
+  row.append(yes, app, no, msg); box.append(row);
+  return box;
+}
+function addBot() {
+  const box = el('div', 'bot'), body = el('div', 'md');
+  box.append(body); into.append(box);
+  return { box, body };
+}
+function fill(bot, text, state, steps) {
+  bot.body.classList.toggle('busy', state === 'stopped');
+  bot.body.classList.toggle('failed-text', state === 'failed');
+  bot.body.innerHTML = md(text);
+  if (steps && steps.length) bot.box.append(workView(steps));
+}
+
+const showAll = list => { for (const m of list) m.role === 'user' ? addUser(m.content, m.files) : fill(addBot(), m.content, m.state, m.work); };
+function offerEarlier(more, before) {
+  const old = $('earlier'); if (old) old.remove();
+  if (!more) return;
+  const b = el('button', '', 'Load earlier messages'); b.id = 'earlier';
+  b.onclick = async () => {
+    b.disabled = true;
+    try {
+      const p = await api('/api/log?before=' + before), box = document.createDocumentFragment(), below = scroll.scrollHeight - scroll.scrollTop;
+      into = box; try { showAll(p.messages); } finally { into = $('msgs'); }
+      b.after(box); offerEarlier(p.more, p.messages.length ? p.messages[0].id : 0);
+      scroll.scrollTop = scroll.scrollHeight - below;  // what was on screen stays where it was
+    } catch (err) { say(err.message); b.disabled = false; }
+  };
+  $('msgs').prepend(b);
+}
+
+let run = null;  // the job on screen: { id, bot, cards, text, source, answered }
+function say(text) { $('say').textContent = text || ''; }
+function busy(on) { $('send').hidden = on; $('stop').hidden = !on; $('stop').disabled = false; $('clearBtn').disabled = on; }
+function rate(used, limit) {
+  $('rate').textContent = used + ' of ' + limit + ' per minute';
+  $('rateBar').style.width = Math.min(100, used / limit * 100) + '%';
+  $('rateBar').className = used / limit > .8 ? 'high' : '';
+}
+
+/* Screen control: the banner, the live picture on its card, and Stop. */
+async function stopScreen() { try { await api('/api/screen/stop', {}); } catch (err) { say(err.message); } }
+$('controlStop').onclick = stopScreen;
+const screenCard = r => r && !r.answered && [...r.cards.values()].find(c => c.data.screen && LIVE.includes(c.data.status));
+function screenBar(r) {
+  const c = screenCard(r), doing = c && (c.data.screen === 'control' ? 'The AI is controlling the screen.' : 'The AI is looking at the screen.');
+  $('control').hidden = !c;
+  if (c && !$('control').dataset.on) $('control').querySelector('span').textContent = doing + ' Press Ctrl+Alt+Pause or Ctrl+Alt+Esc to stop.';
+  $('control').dataset.on = c ? 1 : '';
+}
+setInterval(async () => {
+  const c = screenCard(run);
+  if (!c) return;
+  try { c.shot((await api('/api/screen/shot')).shot); } catch { /* the next one may work */ }
+}, 1000);
+
+const LIVE = ['queued', 'waiting', 'running', 'retrying'];
+function crew(r) {
+  const all = [...r.cards.values()].map(c => c.data).filter(d => d.agent), n = (...st) => all.filter(d => st.includes(d.status)).length;
+  $('crew').hidden = !all.length;
+  if (!all.length) return;
+  const now = n('running', 'retrying', 'waiting'), line = n('queued'), done = n('done'), early = all.length - now - line - done;
+  const text = 'Sub-agents: ' + [now && now + ' working', line && line + ' in line', done && done + ' done', early && early + ' ended early'].filter(Boolean).join(', ');
+  if ($('crew').firstChild.textContent !== text) $('crew').firstChild.textContent = text;
+  $('crewStop').hidden = r.answered || !(now + line);
+}
+$('crewStop').onclick = async () => {
+  $('crewStop').disabled = true;
+  try { await api('/api/stop', { id: run.id, agents: true }); } catch (err) { say(err.message); }
+  $('crewStop').disabled = false;
+};
+
+function watch(id) {
+  if (run) run.source.close();
+  $('cards').replaceChildren(); $('noSteps').hidden = true; $('crew').hidden = true;
+  const r = run = { id, bot: addBot(), cards: new Map(), asks: new Map(), text: '', answered: false, drawing: false, source: new EventSource('/api/events?job=' + id) };
+  r.bot.body.classList.add('busy'); r.bot.body.textContent = 'Working...';
+  busy(true); toEnd();
+  const draw = () => {
+    r.drawing = false;
+    if (r.answered || !r.text) return;
+    const stick = nearEnd();
+    r.bot.body.classList.remove('busy'); r.bot.body.innerHTML = md(r.text);
+    if (stick) toEnd();
+  };
+  const on = {
+    step({ step: s }) {
+      let c = r.cards.get(s.id);
+      const handedOver = c && c.data.answer && !s.answer;  // the brain called a model, so its text so far was not the answer
+      if (c) c.set(s);
+      else {
+        r.cards.set(s.id, c = card(s));
+        let above = s.parent && r.cards.get(s.parent);
+        if (above) { r.cards.forEach(k => { if (k !== c && k.data.parent === s.parent) above = k; }); above.el.after(c.el); }
+        else $('cards').append(c.el);
+      }
+      if (s.agent) crew(r);
+      if (s.screen) screenBar(r);
+      if ((handedOver || (s.answer && s.output === '')) && !r.answered) { r.text = ''; r.bot.body.classList.add('busy'); r.bot.body.textContent = 'Working...'; }
+    },
+    delta({ id: sid, text }) {
+      const c = r.cards.get(sid);
+      c.add(text);
+      if (!c.data.answer) return;
+      r.text += text;
+      if (!r.drawing) { r.drawing = true; setTimeout(draw, 60); }
+    },
+    rate({ used, limit }) { rate(used, limit); },
+    ask({ ask: a }) { const c = askCard(id, a), stick = nearEnd(); r.asks.set(a.id, c); r.bot.box.append(c); if (stick) toEnd(); else c.scrollIntoView({ block: 'nearest' }); },
+    asked({ id: aid }) { const c = r.asks.get(aid); if (c) c.remove(); },
+    filelog({ entry }) { showLog([...entries.filter(e => e.id !== entry.id), entry]); },
+    final({ text, state }) {
+      const stick = nearEnd(), partial = state === 'stopped' && r.text;
+      r.answered = true;
+      r.asks.forEach(c => c.remove());
+      fill(r.bot, partial ? r.text + '\n\n*Stopped.*' : text, partial ? 'done' : state, [...r.cards.values()].map(c => ({ ...c.data })));
+      busy(false); crew(r); screenBar(r);
+      if (stick) toEnd();
+    },
+    end() { r.source.close(); if (!$('brain').hidden) loadBrain(); },
+  };
+  r.source.onmessage = e => { const d = JSON.parse(e.data); on[d.t](d); };
+  r.source.onerror = () => {
+    if (r.source.readyState !== EventSource.CLOSED || r.answered) return;  // still reconnecting by itself
+    r.asks.forEach(c => c.remove()); fill(r.bot, 'The connection to the app was lost. Start it again.', 'failed'); r.answered = true; busy(false); crew(r); screenBar(r);
+  };
+}
+
+$('form').onsubmit = async e => {
+  e.preventDefault();
+  const job = $('q').value.trim(), files = waiting.slice();
+  if ((!job && !files.length) || (run && !run.answered) || $('send').disabled) return;
+  if (files.some(f => f.state === 'busy')) return say('An attached file is still being read. Try again in a moment.');
+  if (files.some(f => f.state === 'bad')) return say('Remove the file that could not be read first.');
+  $('send').disabled = true; say('');
+  try {
+    const { id } = await api('/api/run', { job, files: files.map(f => f.id) });
+    waiting = waiting.filter(f => !files.includes(f)); showChips();
+    $('q').value = ''; grow(); addUser(job, files); tab(false); watch(id);
+  } catch (err) { say(err.message); }
+  $('send').disabled = false;
+};
+$('stop').onclick = () => { $('stop').disabled = true; api('/api/stop', { id: run.id }).catch(err => { say(err.message); $('stop').disabled = false; }); };
+const grow = () => { const q = $('q'); q.style.height = 'auto'; q.style.height = q.scrollHeight + 'px'; };
+$('q').oninput = grow;
+$('q').onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); $('form').requestSubmit(); } };
+$('msgs').onclick = async e => {
+  const b = e.target.closest('[data-copy]');
+  if (!b) return;
+  try { await navigator.clipboard.writeText(b.parentElement.querySelector('code').textContent); b.textContent = 'Copied'; }
+  catch { b.textContent = 'Not copied'; }
+  setTimeout(() => { b.textContent = 'Copy'; }, 1500);
+};
+$('stepsBtn').onclick = () => { $('side').hidden = !$('side').hidden; $('stepsBtn').setAttribute('aria-expanded', !$('side').hidden); };
+let clearTimer = 0;
+$('clearBtn').onclick = async () => {  // a second click confirms
+  const b = $('clearBtn'), reset = () => { clearTimeout(clearTimer); clearTimer = 0; b.textContent = 'Clear chat'; };
+  if (!clearTimer) { b.textContent = 'Click again to clear'; clearTimer = setTimeout(reset, 3000); return; }
+  reset();
+  try {
+    await api('/api/clear', {});
+    if (run) run.source.close();
+    run = null; say(''); $('msgs').replaceChildren($('empty')); $('empty').hidden = false; $('cards').replaceChildren(); $('noSteps').hidden = false; $('crew').hidden = true;
+  } catch (err) { say(err.message); }
+};
+
+/* ---------- settings ---------- */
+function tell(id, text, kind) { $(id).textContent = text; $(id).className = 'msg ' + (kind || ''); }
+const readModels = () => Object.fromEntries([...document.querySelectorAll('#roles textarea')].map(t => [t.name, t.value.split('\n').map(x => x.trim()).filter(Boolean)]));
+function keyState(has) { tell('keyMsg', has ? 'A key is saved.' : 'No key saved yet.', has ? 'good' : ''); $('hint').textContent = has ? 'The main brain answers, and calls a coding or reasoning model when it needs one.' : 'First paste your NVIDIA key in Settings.'; }
+
+$('setBtn').onclick = async () => {
+  try { const s = await api('/api/state'); keyState(s.has_key); showModels(s); showWeb(webNow = s.web || webNow); tell('webMsg', ''); showScreen(screenNow = s.screen || screenNow); tell('scMsg', ''); showAccess(s.files); $('backups').textContent = 'Before a change, the old version is saved in ' + s.backups; tell('modelMsg', ''); tell('fileMsg', ''); $('settings').showModal(); }
+  catch (err) { say(err.message); }
+};
+$('closeBtn').onclick = () => $('settings').close();
+$('settings').onclick = e => { if (e.target === $('settings')) $('settings').close(); };
+$('keyBtn').onclick = async () => {
+  try { await api('/api/key', { key: $('key').value }); $('key').value = ''; keyState(true); say(''); }
+  catch (err) { tell('keyMsg', err.message, 'bad'); }
+};
+const addFolder = async path => { if (path && await setAccess({ deny: [...access.deny, path] })) $('folder').value = ''; };
+$('folderBtn').onclick = () => addFolder($('folder').value.trim());
+$('folder').onkeydown = e => { if (e.key === 'Enter') $('folderBtn').click(); };
+$('browseBtn').onclick = async () => {
+  $('browseBtn').disabled = true;
+  try { await addFolder((await api('/api/pick', {})).path); } catch (err) { tell('fileMsg', err.message, 'bad'); }
+  $('browseBtn').disabled = false;
+};
+$('key').onkeydown = e => { if (e.key === 'Enter') $('keyBtn').click(); };
+function showModels(s) {
+  $('roles').replaceChildren(...Object.entries(s.models).filter(([r]) => ROLES[r]).map(([r, ids]) => {
+    const row = el('label', 'role'), t = el('textarea');
+    t.name = r; t.rows = Math.max(1, ids.length); t.value = ids.join('\n'); t.spellcheck = false;
+    row.append(el('span', '', ROLES[r]), t);
+    return row;
+  }));
+  $('rpm').value = s.limit; $('agents').value = s.agents;
+}
+$('modelBtn').onclick = async () => {
+  try { await api('/api/settings', { models: readModels(), rpm: Number($('rpm').value), agents: Number($('agents').value) }); tell('modelMsg', 'Saved.', 'good'); refreshRate(); }
+  catch (err) { tell('modelMsg', err.message, 'bad'); }
+};
+function showWeb(w) { $('webOn').checked = w.on; $('webMax').value = w.max; $('webMax').disabled = !w.on; }
+let webNow = { on: true, max: 5 };
+async function setWeb(change) {  // saved at once, like the file access
+  try { showWeb(webNow = (await api('/api/web', change)).web); tell('webMsg', 'Saved.', 'good'); }
+  catch (err) { showWeb(webNow); tell('webMsg', err.message, 'bad'); }
+}
+$('webOn').onchange = () => setWeb({ on: $('webOn').checked });
+$('webMax').onchange = () => setWeb({ max: Number($('webMax').value) });
+let screenNow = null;
+function showScreen(s) {
+  if (!s) return;
+  $('scMode').value = s.mode; $('scAsk').value = s.ask; $('scSteps').value = s.steps; $('scSecs').value = s.seconds;
+  $('scKeep').checked = s.keep; $('scThink').checked = s.think; $('scDeny').value = s.blocked.join('\n'); $('scSure').hidden = true;
+  for (const id of ['scAsk', 'scSteps', 'scSecs', 'scKeep', 'scThink', 'scDeny']) $(id).disabled = s.mode === 'off';
+}
+async function setScreen(change) {  // saved at once
+  try { showScreen(screenNow = (await api('/api/screen', change)).screen); tell('scMsg', 'Saved.', 'good'); }
+  catch (err) { showScreen(screenNow); tell('scMsg', err.message, 'bad'); }
+}
+$('scMode').onchange = () => {
+  const mode = $('scMode').value;
+  if (mode === 'control' && !screenNow.confirmed) { $('scSure').hidden = false; tell('scMsg', ''); $('scNo').focus(); return; }
+  setScreen({ mode });
+};
+$('scYes').onclick = () => setScreen({ mode: 'control', confirm: true });
+$('scNo').onclick = () => { showScreen(screenNow); $('scMode').focus(); };
+$('scAsk').onchange = () => setScreen({ ask: $('scAsk').value });
+$('scSteps').onchange = () => setScreen({ steps: Number($('scSteps').value) });
+$('scSecs').onchange = () => setScreen({ seconds: Number($('scSecs').value) });
+$('scKeep').onchange = () => setScreen({ keep: $('scKeep').checked });
+$('scThink').onchange = () => setScreen({ think: $('scThink').checked });
+$('scDeny').onchange = () => setScreen({ blocked: $('scDeny').value.split('\n') });
+$('checkBtn').onclick = async () => {
+  tell('modelMsg', 'Checking...');
+  try {
+    const { missing } = await api('/api/check', { models: readModels() });
+    missing.length ? tell('modelMsg', 'Not in NVIDIA\'s list: ' + missing.join(', '), 'bad') : tell('modelMsg', 'All are in NVIDIA\'s list.', 'good');
+  } catch (err) { tell('modelMsg', err.message, 'bad'); }
+};
+
+/* ---------- sidebar ---------- */
+function view(name) {
+  const brain = name === 'brain';
+  document.querySelector('main').hidden = brain; $('brain').hidden = !brain; $('stepsBtn').hidden = $('clearBtn').hidden = brain;
+  document.querySelectorAll('#nav [data-view]').forEach(b => b.dataset.view === name ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'));
+  history.replaceState(null, '', brain ? '#brain' : '#');
+  if (brain) loadBrain(); else { toEnd(); $('q').focus(); }
+}
+document.querySelectorAll('#nav [data-view]').forEach(b => { b.onclick = () => view(b.dataset.view); });
+function fold(on) { $('nav').classList.toggle('folded', on); $('fold').setAttribute('aria-expanded', !on); $('fold').title = on ? 'Open the sidebar' : 'Fold the sidebar'; $('fold').setAttribute('aria-label', $('fold').title); }
+$('fold').onclick = () => { const on = !$('nav').classList.contains('folded'); fold(on); try { localStorage.setItem('folded', on ? '1' : ''); } catch { /* only a convenience */ } };
+try { fold(innerWidth <= 860 || localStorage.getItem('folded') === '1'); } catch { fold(innerWidth <= 860); }
+
+/* ---------- Second Brain: list, branch graph, embedding map ---------- */
+let mind = { notes: [], branches: [], leaves: {}, vectors: {} }, chosen = null, near = [], only = null, flatView = false, box = null, spots = new Map();
+const svg = (tag, attrs, ...kids) => { const e = document.createElementNS('http://www.w3.org/2000/svg', tag); for (const k in attrs) e.setAttribute(k, attrs[k]); e.append(...kids); return e; };
+const SHAPES = ['M5 0A5 5 0 1 1-5 0A5 5 0 1 1 5 0Z', 'M-4.4-4.4H4.4V4.4H-4.4Z', 'M0-6 6 0 0 6-6 0Z', 'M0-5.8 5.6 4.4H-5.6Z'];
+const branchOf = n => mind.branches.find(b => b.id === n.branch);
+const look = b => b ? { d: SHAPES[(b.slot + Math.floor(b.slot / 8)) % 4], fill: `var(--c${b.slot % 8})` } : { d: SHAPES[0], fill: 'var(--none)' };
+const mark = b => { const m = svg('svg', { class: 'mark', viewBox: '-6 -6 12 12', 'aria-hidden': 'true' }); const l = look(b); m.append(svg('path', { d: l.d, style: 'fill:' + l.fill })); return m; };
+const short = (t, n) => t.length > n ? t.slice(0, n).trimEnd() + '\u2026' : t;
+const groupName = b => b ? b.label : 'Unsorted';
+const key = n => n.branch || '';
+
+function matches(n) {
+  const q = $('find').value.trim().toLowerCase();
+  if (only !== null && key(n) !== only) return false;
+  if (q[0] === '#') return (groupName(branchOf(n)) + ' ' + (mind.leaves[n.leaf] || '')).toLowerCase().includes(q.slice(1));
+  return q.split(/\s+/).every(w => n.text.toLowerCase().includes(w));
+}
+
+async function loadBrain() {
+  try { showBrain(await api('/api/brain')); tell('noteMsg', ''); } catch (err) { tell('noteMsg', err.message, 'bad'); }
+}
+function showBrain(m) {
+  mind = m;
+  if (only && !m.branches.some(b => b.id === only)) only = null;
+  if (chosen && !m.notes.some(n => n.id === chosen)) closeNote();
+  const v = m.vectors, model = (v.words ? v.model : v.by).split('/').pop();
+  $('about').textContent = !m.notes.length ? '' : flatView
+    ? `Each mark is a note, placed by its ${v.words ? 'word vector' : 'embedding'} of ${v.dims} numbers, flattened to 2 with PCA. Close together means alike. This view keeps ${Math.round(v.share * 100)}% of the differences.`
+    : `Branches group notes with similar ${v.words ? 'words' : 'embeddings'}. ` + (v.words ? '' : `${v.embedded} of ${m.notes.length} notes embedded by ${model}, ${v.dims} numbers each.`);
+  $('rough').hidden = !v.words || !m.notes.length;
+  $('rough').textContent = v.down ? `NVIDIA's embedding model (${model}) is not working right now. Until it is back, notes are compared by shared words, so branches and similarities are rough. This changes over by itself.`
+    : `The notes have no embeddings from ${model} yet. Until they do, notes are compared by shared words. They are made after your next message.`;
+  const loose = m.notes.filter(n => !n.branch).length, chips = m.branches.map(b => [b.id, b, b.label, b.size]);
+  if (loose) chips.push(['', null, 'Unsorted', loose]);
+  $('legend').replaceChildren(...chips.map(([id, b, label, size]) => {
+    const c = el('button'); c.type = 'button'; c.setAttribute('aria-pressed', only === id); c.append(mark(b), el('span', '', label), el('i', '', size));
+    c.onclick = () => { only = only === id ? null : id; showBrain(mind); };
+    return c;
+  }));
+  showList(); draw();
+}
+function showList() {
+  const list = mind.notes.filter(matches);
+  $('noteCount').textContent = !mind.notes.length ? '' : (list.length === mind.notes.length ? '' : list.length + ' of ') + mind.notes.length + (mind.notes.length === 1 ? ' note' : ' notes') + ', newest first';
+  $('noteList').replaceChildren(...list.map(n => {
+    const li = el('li'), b = el('button'); b.type = 'button'; b.dataset.id = n.id; b.setAttribute('aria-pressed', n.id === chosen);
+    b.append(mark(branchOf(n)), el('span', 'text', n.text)); b.onclick = () => openNote(n.id);
+    li.append(b); return li;
+  }));
+}
+$('find').oninput = () => { showList(); shade(); };
+
+/* The branch graph: a force layout that starts from the note ids, so the same notes always give the same picture. */
+function seed(str) { let h = 2166136261; for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 16777619); } return ((h >>> 0) % 100000) / 100000; }
+function layout(groups) {  // groups: [{ id, notes }]
+  const nodes = [{ id: 'centre', x: 0, y: 0, fixed: true, hub: true }], links = [], G = groups.length;
+  groups.forEach((g, gi) => {
+    const size = Math.sqrt(g.notes.length), a = -Math.PI / 2 + gi / Math.max(G, 1) * Math.PI * 2 + seed(g.id) * .3, R = 90 + size * 9 + G * 4;
+    const hub = { id: 'hub' + g.id, group: g, hub: true, x: Math.cos(a) * R, y: Math.sin(a) * R }, h = nodes.push(hub) - 1;
+    links.push([0, h, R, .04]);
+    for (const n of g.notes) {
+      const b = seed(n.id) * Math.PI * 2, d = 18 + seed(n.id + 'r') * 24;
+      links.push([h, nodes.push({ id: n.id, note: n, x: hub.x + Math.cos(b) * d, y: hub.y + Math.sin(b) * d }) - 1, 28 + size * 3.4, .12]);
+    }
+  });
+  const N = nodes.length, rounds = N > 600 ? 160 : 260;
+  for (let it = 0; it < rounds; it++) {
+    for (const p of nodes) p.vx = p.vy = 0;
+    for (let i = 0; i < N; i++) for (let j = i + 1, p = nodes[i]; j < N; j++) {
+      const q = nodes[j]; let dx = p.x - q.x, dy = p.y - q.y, d2 = dx * dx + dy * dy;
+      if (d2 > 40000) continue;
+      if (d2 < 1) { dx = seed(p.id + q.id) - .5; dy = .5 - seed(q.id + p.id); d2 = 1; }
+      const f = (p.hub || q.hub ? 420 : 130) / d2;
+      p.vx += dx * f; p.vy += dy * f; q.vx -= dx * f; q.vy -= dy * f;
+    }
+    for (const [s, t, len, k] of links) {
+      const p = nodes[s], q = nodes[t], dx = q.x - p.x, dy = q.y - p.y, d = Math.hypot(dx, dy) || 1, f = (d - len) * k / d;
+      p.vx += dx * f; p.vy += dy * f; q.vx -= dx * f; q.vy -= dy * f;
+    }
+    for (const p of nodes) if (!p.fixed) {
+      p.vx -= p.x * .012; p.vy -= p.y * .012;
+      const s = Math.hypot(p.vx, p.vy) || 1, m = Math.min(s, 12 * (1 - it / rounds) + 1);
+      p.x += p.vx / s * m; p.y += p.vy / s * m;
+    }
+  }
+  return { nodes, links };
+}
+
+let drawn = '';
+function draw() {
+  const groups = [...mind.branches.map(b => ({ id: b.id, b, notes: mind.notes.filter(n => n.branch === b.id) })), { id: '', b: null, notes: mind.notes.filter(n => !n.branch) }].filter(g => g.notes.length);
+  const back = svg('g'), marks = svg('g'), names = svg('g'), labels = [];
+  spots = new Map();
+  $('nothing').hidden = !!mind.notes.length;
+  const put = (n, x, y) => {
+    const l = look(branchOf(n)), g = svg('g', { class: 'node', transform: `translate(${x} ${y})`, 'data-id': n.id }, svg('g', { class: 'scale' }, svg('path', { d: l.d, style: 'fill:' + l.fill }), svg('circle', { r: 12, class: 'hit' })));
+    spots.set(n.id, { x, y, g }); marks.append(g);
+  };
+  if (flatView) {
+    const at = mind.notes.filter(n => n.at), big = Math.max(1e-6, ...at.flatMap(n => n.at.map(Math.abs)));
+    for (const n of at) put(n, n.at[0] / big * 260, -n.at[1] / big * 260);
+    for (const g of groups) { const p = g.notes.filter(n => spots.has(n.id)).map(n => spots.get(n.id)); if (p.length && g.b) labels.push([g, p.reduce((s, q) => s + q.x, 0) / p.length, Math.min(...p.map(q => q.y))]); }
+  } else if (mind.notes.length) {
+    const { nodes, links } = layout(groups);
+    for (const [s, t] of links) back.append(svg('line', { class: 'branch', x1: nodes[s].x, y1: nodes[s].y, x2: nodes[t].x, y2: nodes[t].y, 'data-g': nodes[s].group ? nodes[s].group.id : nodes[t].group.id }));
+    for (const p of nodes) if (p.note) put(p.note, p.x, p.y);
+      else {
+        back.append(svg('g', { transform: `translate(${p.x} ${p.y})` }, svg('circle', { class: 'scale', r: p.group ? 5 : 8, style: 'fill:' + (p.group ? 'var(--border-strong)' : 'var(--text)') })));
+        labels.push([p.group || { id: null, b: { label: 'Second Brain' } }, p.x, p.y]);
+      }
+  }
+  $('map').replaceChildren(back, marks, names);
+  const same = JSON.stringify([flatView, mind.notes.map(n => n.id).sort(), mind.branches.map(b => b.id)]);
+  if (same !== drawn || !box) { drawn = same; fit(); }
+  for (const [g, x, y] of labels) names.append(svg('g', { transform: `translate(${x} ${y})`, 'data-g': g.id === null ? 'centre' : g.id }, svg('text', { class: 'scale', y: -13 }, short(groupName(g.b), 28))));
+  spread(); shade();
+}
+/* Branch names never cover each other: a name that would is moved up. */
+function spread() {
+  const k = box.k, done = [];
+  for (const g of [...$('map').lastChild.children].sort((a, b) => b.transform.baseVal[0].matrix.f - a.transform.baseVal[0].matrix.f)) {
+    const m = g.transform.baseVal[0].matrix, t = g.firstChild, w = t.textContent.length * 3.6 + 4;
+    let y = -13;
+    for (let i = 0; i < 12 && done.some(o => Math.abs(o.x - m.e / k) < o.w + w && Math.abs(o.y - (m.f / k + y)) < 16); i++) y -= 8;
+    t.setAttribute('y', y); done.push({ x: m.e / k, y: m.f / k + y, w });
+  }
+}
+/* What is not picked fades: by the search, by a branch, or by a note and its neighbours. */
+function shade() {
+  const lit = new Set(mind.notes.filter(matches).map(n => n.id)), some = lit.size < mind.notes.length, kin = new Set(near.map(n => n.id));
+  for (const [id, s] of spots) {
+    s.g.classList.toggle('dim', chosen && spots.has(chosen) ? id !== chosen && !kin.has(id) : some && !lit.has(id));
+    s.g.classList.toggle('on', id === chosen);
+  }
+  const groups = new Set(mind.notes.filter(n => lit.has(n.id)).map(key));
+  for (const e of $('map').querySelectorAll('[data-g]')) e.classList.toggle('dim', some && e.dataset.g !== 'centre' && !groups.has(e.dataset.g));
+  $('map').querySelectorAll('.near').forEach(e => e.remove());
+  const a = spots.get(chosen);
+  if (a) for (const n of near) { const b = spots.get(n.id); if (b) $('map').firstChild.append(svg('line', { class: 'near', x1: a.x, y1: a.y, x2: b.x, y2: b.y })); }
+}
+function setBox(b) { box = b; box.k = Math.max(b.w / ($('map').clientWidth || 1), b.h / ($('map').clientHeight || 1)); $('map').setAttribute('viewBox', [b.x, b.y, b.w, b.h].join(' ')); $('map').style.setProperty('--k', box.k); }
+function fit() {
+  const p = [...spots.values(), ...(flatView ? [] : [{ x: 0, y: 0 }])], W = $('map').clientWidth || 1, H = $('map').clientHeight || 1;
+  if (!p.length) return setBox({ x: -100, y: -100, w: 200, h: 200 });
+  const x = Math.min(...p.map(q => q.x)), y = Math.min(...p.map(q => q.y)), w = Math.max(60, Math.max(...p.map(q => q.x)) - x), h = Math.max(60, Math.max(...p.map(q => q.y)) - y);
+  const k = Math.max(w / Math.max(W - 120, 60), h / Math.max(H - 90, 60), .35);  // room for names at the edge
+  setBox({ x: x + w / 2 - W * k / 2, y: y + h / 2 - H * k / 2 - 8 * k, w: W * k, h: H * k });
+}
+$('fit').onclick = () => { fit(); spread(); };
+$('map').ondblclick = () => { fit(); spread(); };
+new ResizeObserver(() => { if (!$('brain').hidden && box && spots.size) { fit(); spread(); } }).observe($('canvas'));
+$('map').addEventListener('wheel', e => {
+  e.preventDefault(); if (!box) return;
+  const r = $('map').getBoundingClientRect(), z = Math.min(Math.max(Math.exp(e.deltaY * .0015), .05 / box.k), 8 / box.k), px = box.x + (e.clientX - r.left) * box.k, py = box.y + (e.clientY - r.top) * box.k;
+  setBox({ x: px - (px - box.x) * z, y: py - (py - box.y) * z, w: box.w * z, h: box.h * z }); spread(); $('tip').hidden = true;
+}, { passive: false });
+let hold = null;
+$('map').onpointerdown = e => { if (e.button) return; hold = { x: e.clientX, y: e.clientY, box: { ...box }, moved: false, id: e.pointerId }; };
+$('map').onpointermove = e => {
+  if (hold) {
+    const dx = e.clientX - hold.x, dy = e.clientY - hold.y;
+    if (!hold.moved && Math.hypot(dx, dy) < 4) return;
+    if (!hold.moved) { hold.moved = true; $('map').setPointerCapture(hold.id); $('map').classList.add('drag'); $('tip').hidden = true; }
+    return setBox({ ...hold.box, x: hold.box.x - dx * box.k, y: hold.box.y - dy * box.k });
+  }
+  const g = e.target.closest('.node'), n = g && mind.notes.find(x => x.id === g.dataset.id), tip = $('tip');
+  tip.hidden = !n;
+  if (!n) return;
+  const r = $('canvas').getBoundingClientRect(), kin = near.find(x => x.id === n.id);
+  tip.replaceChildren(short(n.text, 160), el('small', '', groupName(branchOf(n)) + (kin ? ', similarity ' + kin.sim.toFixed(2) : '')));
+  tip.style.left = Math.max(4, Math.min(e.clientX - r.left + 14, r.width - tip.offsetWidth - 4)) + 'px';
+  tip.style.top = Math.max(4, e.clientY - r.top + (e.clientY - r.top + tip.offsetHeight + 20 > r.height ? -tip.offsetHeight - 12 : 14)) + 'px';
+};
+$('map').onpointerup = e => {
+  const h = hold; hold = null; $('map').classList.remove('drag');
+  if (!h || h.moved) return;
+  const g = e.target.closest('.node');
+  g ? openNote(g.dataset.id) : closeNote();
+};
+$('map').onpointercancel = () => { hold = null; $('map').classList.remove('drag'); };
+$('map').onpointerleave = () => { $('tip').hidden = true; };
+function flat(on) { flatView = on; $('tabTree').setAttribute('aria-selected', !on); $('tabFlat').setAttribute('aria-selected', on); showBrain(mind); }
+$('tabTree').onclick = () => flat(false);
+$('tabFlat').onclick = () => flat(true);
+
+/* One note: its text, branch, embedding and neighbours */
+function closeNote() { chosen = null; near = []; $('detail').hidden = true; showList(); shade(); }
+const SOURCES = { you: 'Added by you', auto: 'Saved from the chat', 'old chat': 'From older chat' };
+async function openNote(id) {
+  chosen = id; near = [];
+  const n = mind.notes.find(x => x.id === id), b = branchOf(n), d = $('detail'), top = el('div', 'where'), x = el('button', '', 'Close'), leaf = mind.leaves[n.leaf];
+  x.type = 'button'; x.onclick = closeNote;
+  top.append(mark(b), el('span', '', groupName(b) + (leaf && leaf !== groupName(b) ? ' \u203a ' + leaf : '')), x);
+  const text = el('div', 'full', n.text), row = el('div', 'row'), edit = el('button', '', 'Edit'), del = el('button', '', 'Delete'), more = el('div');
+  edit.type = del.type = 'button'; row.append(edit, del);
+  del.onclick = async () => { del.disabled = true; if (!await change({ remove: id }, 'Note deleted.')) del.disabled = false; };
+  edit.onclick = () => {
+    const t = el('textarea'), save = el('button', 'main', 'Save'), no = el('button', '', 'Cancel');
+    t.value = n.text; t.rows = 6; t.maxLength = 1200; t.setAttribute('aria-label', 'Note'); save.type = no.type = 'button';
+    save.onclick = async () => { save.disabled = true; if (await change({ id, text: t.value }, 'Note changed.')) openNote(id); else save.disabled = false; };
+    no.onclick = () => openNote(id);
+    text.replaceChildren(t); row.replaceChildren(save, no); t.focus();
+  };
+  d.replaceChildren(top, text, el('p', '', (SOURCES[n.source] || n.source) + ', ' + new Date(n.created * 1000).toLocaleDateString()), row, more);
+  d.hidden = false; showList(); shade();
+  try {
+    const l = await api('/api/look?id=' + encodeURIComponent(id));
+    if (chosen !== id) return;
+    near = l.near;
+    const c = el('canvas'); c.width = l.vector.length; c.height = 34; c.setAttribute('role', 'img'); c.setAttribute('aria-label', 'The ' + l.dims + ' numbers as bars');
+    more.append(el('h3', '', l.words ? 'Word vector' : 'Embedding'), el('p', '', l.words ? `${l.dims} numbers made from the words in this note, ${l.filled} of them not zero. A stand-in until NVIDIA's embedding is there.` : `${l.dims} numbers from ${l.by}. Each bar is one: up is positive, down is negative.`), c,
+      el('h3', '', 'Related notes'), el('p', '', near.length ? 'Similarity goes from 0 (nothing in common) to 1 (the same).' : 'No other note is similar.'));
+    const g = c.getContext('2d'), big = Math.max(...l.vector.map(Math.abs)) || 1; g.fillStyle = '#C4C4C4';
+    l.vector.forEach((v, i) => { const h = v / big * 16; g.fillRect(i, h > 0 ? 17 - h : 17, 1, Math.abs(h)); });
+    for (const k of near) {
+      const o = mind.notes.find(m => m.id === k.id); if (!o) continue;
+      const line = el('button', 'kin'), meter = el('div', 'meter'), bar = el('i'); line.type = 'button'; bar.style.setProperty('--w', Math.round(k.sim * 100) + '%');
+      meter.append(bar, k.sim.toFixed(2)); line.append(el('span', '', o.text), meter); line.onclick = () => openNote(o.id); more.append(line);
+    }
+    shade();
+  } catch (err) { more.append(el('p', '', err.message)); }
+}
+async function change(body, done) {
+  try {
+    const r = await api('/api/note', body);
+    if (r.op === 'unchanged') done = 'You already have this note.';
+    showBrain(r.brain); tell('noteMsg', done || '', 'good');
+    if (r.undo) { const u = el('button', '', 'Undo'); u.type = 'button'; u.style.marginLeft = '8px'; u.onclick = () => { closeNote(); change({ undo: r.undo }, 'Taken back.'); }; $('noteMsg').append(u); }
+    return true;
+  } catch (err) { tell('noteMsg', err.message, 'bad'); }
+}
+$('addNote').onsubmit = async e => { e.preventDefault(); const b = e.submitter || $('addNote').lastElementChild; b.disabled = true; if (await change({ text: $('note').value }, 'Note added.')) $('note').value = ''; b.disabled = false; };
+addEventListener('keydown', e => { if (e.key === 'Escape' && chosen && !$('settings').open && !$('brain').hidden) closeNote(); });
+
+/* ---------- start ---------- */
+let lastUsed = 0;
+async function refreshRate() {
+  try { const r = await api('/api/rate'); lastUsed = r.used; rate(r.used, r.limit); } catch { /* shown when the user next does something */ }
+}
+setInterval(() => { if (run && !run.answered) run.cards.forEach(c => c.tick()); }, 1000);
+setInterval(() => { if (!document.hidden && (lastUsed || run)) refreshRate(); }, 5000);
+/* A job started from outside (another window) appears here exactly as if it had been typed: the message, then the live steps. */
+let picking = false;
+async function pickUp() {
+  if (picking || $('send').disabled || $('settings').open) return;  // a job typed here is still being started
+  picking = true;
+  try {
+    const r = await api('/api/rate'), a = r.active;
+    lastUsed = r.used; rate(r.used, r.limit);
+    if (a && (!run || run.id !== a.id) && !(run && !run.answered)) { addUser(a.text); watch(a.id); toEnd(); }
+  } catch { /* shown when the user next does something */ }
+  picking = false;
+}
+setInterval(pickUp, 1200);
+if (innerWidth <= 860) $('stepsBtn').click();
+(async () => {
+  try {
+    const s = await api('/api/state');
+    lastUsed = s.used; rate(s.used, s.limit); keyState(s.has_key); showAccess(s.files); showLog(s.filelog);
+    showAll(s.chat.messages); offerEarlier(s.chat.more, s.chat.more ? s.chat.messages[0].id : 0);
+    if (s.active) { addUser(s.active.text, s.active.files); watch(s.active.id); }
+    if (location.hash === '#brain') view('brain'); else view('chat');
+  } catch (err) { say(err.message); }
+})();
+</script>
+</body>
+</html>

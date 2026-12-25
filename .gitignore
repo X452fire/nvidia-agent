@@ -1,0 +1,16 @@
+# Secrets and user data (never commit)
+settings.json
+room.db
+room.db-*
+*.log
+*.env
+.env*
+# Backups
+*.bak
+*.bak-*
+# Python
+__pycache__/
+*.pyc
+.venv/
+tests/lib/
+tests/fix/x.html
