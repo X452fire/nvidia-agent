@@ -1,7 +1,9 @@
 # Screen control: how it works, what was tested, what was not
 
 ## How it works
-1. The brain gets one extra tool, `use_computer(goal)`, only while Settings, Screen control is not off. Sub-agents never get it.
+1. The brain gets one extra tool, `use_computer(goal)`, in every message while Settings, Screen control is not off. It is a normal
+   tool like web search: the brain decides when it helps, and calls it as often as it needs to. If it answers that it cannot see something and nothing is attached, the app reminds it
+   once that it can look. Sub-agents never get it, because there is only one mouse.
 2. The screen agent (`files/screenctl/agent.py`) looks at the real screen: the numbered items (UI Automation) and texts of the window in front and, when NVIDIA accepts it,
    a picture of the whole screen with the same numbers. It answers with up to 6 actions, the app checks each one, does it, waits until the screen is calm, looks again.
 3. Every action passes `policy.check`, and every key and click checks once more that the expected window is in front.
@@ -45,8 +47,11 @@ Until 25 December the agent photographed single windows, also covered ones, and 
 - After each action it compares the screen before and after, and the model is told whether anything changed.
 
 ## Mouse and keyboard
-Everything goes through `SendInput` with the real cursor. Up to 30 characters are typed key by key, longer text is pasted; then the clipboard is put back as it
-was, and the text stays out of the clipboard history. The model can ask for key by key with `by_key`. Web addresses, apps and shortcuts come before clicking.
+Everything goes through `SendInput` with the real cursor. Web addresses, apps and shortcuts come before clicking.
+- **Words and sentences are pasted**, short ones too: the text goes on the clipboard, Ctrl+V puts it in at once, and the clipboard is put back as it was. The text
+  stays out of the clipboard history. Where pasting does not work, the app types the text instead.
+- **Real key presses** are for single characters, shortcuts, menus, Tab from field to field and Enter, and with `by_key` for whole texts, where a program has to
+  react to each key: games, calculators, fields that suggest while you type.
 
 ## Auto mode
 While the switch below the chat is on Auto, the screen agent asks nothing: no cards, also not with "before every action", and no confirmation when control
@@ -132,7 +137,18 @@ The calculator showed the main weakness: the model often takes the number of a n
 model has to give the item's name as well; if the name fits exactly one item, the name counts. It still pressed wrong keys at times,
 saw it on the next look and started again.
 
+## Choosing the tool and pasting (25 December 2026)
+Nemotron 3.5 Super, real API, with a stand-in for the screen part, so nothing was clicked or typed:
+
+| What | Result |
+|---|---|
+| Messages that need the screen ("What do I have open right now?", "What does the error message say?", "Mute the call.", "What is this button for?") | tool called for 11 of 11 different ones, after fixes for the first misses; a few tries each at most |
+| Messages that do not ("What is 12 times 12?", "What does error 404 mean?") | answered directly, 9 of 9 |
+| Writing a sentence, a short note, a form | pasted, 3 of 3 |
+| "Save with the shortcut", and a game that reacts to every key | keys, 2 of 2 |
+
 ## Not tested
+- Pasting short texts with real input: the rule is checked with stand-ins, the pasting itself was tested with longer texts.
 - A real hand on the mouse or keyboard, and a touch screen (only input made by a program).
 - A real permission prompt, lock screen or administrator window (only stand-ins; they may not be touched).
 - Spoken messages during a screen task with a real microphone.

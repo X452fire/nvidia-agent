@@ -30,12 +30,13 @@ TOOLS = {  # by mode: what the screen agent can call, and nothing else
     'control': {'computer_actions': {
         'role': 'screen', 'need': ['actions'], 'title': 'Screen actions',
         'about': 'Do these actions in order, then look at the screen again. Use at most 6. Put typing and form filling in one call. '
+                 'For words and sentences use type or element_type: the text is pasted in one go. Use key and hold_key for shortcuts, menus and single keys. '
                  'End a batch at any action that opens a window or page, because what you see would be out of date.',
         'props': {'plan': _plan, 'actions': _actions(policy.ACTIONS, {
             'element': {**_int, 'description': 'Number printed on the picture and in the list. Use this whenever the item has one.'},
             'name': {**_str, 'description': 'With element: the name of that item exactly as in the list. The app checks that both fit.'}, 'x': _int, 'y': _int,
-            'text': {**_str, 'description': 'type, element_type: the text. element_type replaces what is in a field. open_app: the name in the Start menu. open_url: the web address. switch_window without a number: part of the title, or the program, such as chrome'},
-            'by_key': {'type': 'boolean', 'description': 'type: press a key for each character instead of pasting'},
+            'text': {**_str, 'description': 'type, element_type: the text. It goes on the clipboard and is pasted in one go, the best way for words and sentences. element_type replaces what is in a field. open_app: the name in the Start menu. open_url: the web address. switch_window without a number: part of the title, or the program, such as chrome'},
+            'by_key': {'type': 'boolean', 'description': 'type, element_type: press a key for each character instead of pasting. Only where the program must react to each key, such as a game, a calculator or a field that suggests while you type'},
             'keys': {**_str, 'description': 'key, hold_key: for example ctrl+s, enter, tab, alt+tab. With a click: ctrl, shift or alt held down'},
             'repeat': {**_int, 'description': 'key: how many times'}, 'dx': _int, 'dy': {**_int, 'description': 'scroll: notches, negative is up'},
             'path': {'type': 'array', 'items': {'type': 'object', 'properties': {'x': _int, 'y': _int}}, 'description': 'drag: the points, in picture coordinates'}})}}, 'done': _done},

@@ -1,4 +1,4 @@
-"""The clipboard, for typing longer texts by pasting them. What the user had copied is saved first and put back afterwards.
+"""The clipboard, for typing by pasting. What the user had copied is saved first and put back afterwards.
 
 The text is marked so that Windows keeps it out of the clipboard history (Win+V) and does not send it to other devices.
 """

@@ -66,7 +66,7 @@ class Action:
     window: int = None
     ms: int = 0
     repeat: int = 1
-    by_key: bool = False   # type: each character as a key press
+    by_key: bool = False   # type, element_type: each character as a key press instead of pasting
     target: object = None  # the element it is about
 
     def mods(self): return self.keys.split('+') if self.type in CLICKS and self.keys else []

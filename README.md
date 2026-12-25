@@ -36,6 +36,8 @@ Off until you switch it on in Settings, under Screen control: *look* (it sees yo
 - Messages you send while it works go into the running task, and the newest one counts.
 - While it works, a white glow lies along the edges of the screen. It is not in your own screenshots. It can be switched off in Settings.
 - It sees and uses your real screen, never a view of its own. "Switch to my Chrome window" brings the real window to the front.
+- The AI decides by itself when to use it, as with web search, so it may look at your screen without being told to.
+- It pastes words and sentences in one go and puts your clipboard back afterwards. Single keys are for shortcuts, menus and games.
 - **Pictures of your whole screen, with everything that shows on it**, the texts of the window in front and the titles of your other windows are sent to NVIDIA. Only password managers, password fields of the window in front and apps on your own blocked list are black in the pictures.
 - **It is new and makes mistakes.** The real mouse and keyboard were tested on one PC, in a test window, in Notepad and for switching to Chrome, and with a real model only a few times. Watch it, and keep important windows closed. Details: [docs/screen-control.md](docs/screen-control.md).
 

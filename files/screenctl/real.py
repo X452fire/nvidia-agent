@@ -7,7 +7,6 @@ from .policy import BLOCKED_APPS
 
 log = logging.getLogger('room')
 user32 = win.user32
-SHORT = 30  # characters that are typed key by key; longer texts are pasted
 
 
 class Screen:
@@ -32,14 +31,24 @@ class Screen:
         inputs.drag(path)
 
     def type_text(self, text, stopped=None, by_key=False):
-        """Short texts go key by key, longer ones through the clipboard, which is faster and does not garble them. Line breaks at the end are the Enter key."""
-        body = text.replace('\r\n', '\n').rstrip('\n')
-        if by_key or '\t' in body or len(body) <= SHORT and '\n' not in body: return inputs.press_text(text)
+        """Pastes the text in one go, which is fast and does not garble it. A single character is a real key press, line breaks at the end are the
+        Enter key, and tabs within one line are the Tab key, to go from field to field."""
+        whole = text.replace('\r\n', '\n')
+        body = whole.rstrip('\n')
+        if by_key: return inputs.press_text(whole)
+        for i, part in enumerate([body] if '\n' in body else body.split('\t')):
+            if i: inputs.press_text('\t')
+            if len(part) > 1: self.paste(part)
+            elif part: inputs.press_text(part)
+        if whole != body: inputs.press_text(whole[len(body):])
+
+    def paste(self, text):
         before = uia.content()
-        if not inputs.paste(body, (lambda: uia.content() != before) if before is not None else None):
+        # Where the text is there already, such as when a field gets the same text again, comparing says nothing. Typing it as well would double it.
+        tell = before is not None and text not in before.replace('\r\n', '\n').replace('\r', '\n')
+        if not inputs.paste(text, (lambda: uia.content() != before) if tell else None):
             log.info('pasting did not work here, so the text is typed')
-            inputs.press_text(body)
-        if text.endswith('\n'): inputs.press_text('\n' * (len(text.replace('\r\n', '\n')) - len(body)))
+            inputs.press_text(text)
 
     def refresh(self, w): return win.window(w.hwnd)
     def snapshot(self, w): return uia.snapshot([w.hwnd] + [p.hwnd for p in win.popups(w)])
