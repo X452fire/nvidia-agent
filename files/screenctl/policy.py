@@ -1,15 +1,17 @@
 """The safety rules, enforced here in code and not only asked for in the prompt. Every action passes check() before it happens,
 and every key and click passes assert_foreground_ok() while it happens."""
-import os, re, shutil, uuid
+import ipaddress, os, re, shutil, uuid
 from dataclasses import dataclass, field
+from urllib.parse import urlsplit
 
 import brain, files
 from . import inputs
 
-ACTIONS = ('click', 'double_click', 'right_click', 'type', 'key', 'scroll', 'drag', 'wait', 'zoom', 'element_click', 'element_type', 'switch_window', 'open_app')
+ACTIONS = ('click', 'double_click', 'triple_click', 'right_click', 'middle_click', 'move', 'type', 'key', 'hold_key', 'scroll', 'drag', 'wait', 'zoom', 'element_click', 'element_type', 'switch_window', 'open_app', 'open_url')
 LOOK = ('zoom', 'wait', 'switch_window')  # all that Look mode can do; there switch_window only looks at another window
 NOT_FIELDS = ('Button', 'SplitButton', 'MenuItem', 'CheckBox', 'RadioButton', 'Hyperlink', 'TabItem')  # typing there would press them first
-CLICKS = ('click', 'double_click', 'right_click', 'element_click')
+CLICKS = ('click', 'double_click', 'triple_click', 'right_click', 'middle_click', 'element_click')
+KEYED, GOES = ('key', 'hold_key'), ('switch_window', 'open_app', 'open_url')
 
 OWN_TITLE = 'Nvidia Orchestration Room'   # the title of this app's page: the Allow buttons are in it
 # These can never be touched, whatever Settings says: this app, other AI apps with Allow buttons of their own, terminals and
@@ -19,6 +21,7 @@ BLOCKED_PROCESSES = frozenset('''aldra.exe aldra-backend.exe claude.exe windowst
     securityhealthui.exe 1password.exe bitwarden.exe keepass.exe keepassxc.exe lastpass.exe dashlane.exe'''.split())
 SECURE_PROCESSES = {'consent.exe', 'credentialuibroker.exe', 'logonui.exe', 'lockapp.exe'}
 SECURE_TITLES = re.compile(r'user account control|windows security|\bsign[ -]?in\b|\blog[ -]?in\b', re.I)
+SHIELD_TITLES = re.compile(r'^(user account control|windows security)\b', re.I)
 RUN_BOX = re.compile(r'^run$', re.I)      # Windows' Run window belongs to Explorer
 BLOCKED_APPS = re.compile(r'terminal|command prompt|power ?shell|registry editor|task manager|\bbash\b|\bwsl\b|ubuntu|computer management|group policy|aldra|claude|nvidia orchestration|'
                           r'1password|bitwarden|keepass|lastpass|dashlane', re.I)
@@ -61,13 +64,19 @@ class Action:
     region: list = None
     window: int = None
     ms: int = 0
+    repeat: int = 1
+    by_key: bool = False   # type: each character as a key press
     target: object = None  # the element it is about
+
+    def mods(self): return self.keys.split('+') if self.type in CLICKS and self.keys else []
 
     def words(self):
         """The action in plain words, for the card, the log and the loop guard."""
         what = '%s "%s"' % (self.target.role, self.target.name or 'without a name') if self.target else 'the point %s, %s' % (self.x, self.y)
+        if self.mods(): what += ' while holding ' + self.keys
         return {'click': 'Click ' + what, 'element_click': 'Click ' + what, 'double_click': 'Double-click ' + what, 'right_click': 'Right-click ' + what,
-                'type': 'Type "%s"' % self.text, 'element_type': 'Type "%s" into %s' % (self.text, what), 'key': 'Press ' + self.keys,
+                'triple_click': 'Triple-click ' + what, 'middle_click': 'Middle-click ' + what, 'move': 'Move the mouse to ' + what, 'hold_key': 'Hold ' + self.keys, 'open_url': 'Open the page ' + self.text,
+                'type': 'Type "%s"' % self.text, 'element_type': 'Type "%s" into %s' % (self.text, what), 'key': 'Press ' + self.keys + (' %d times' % self.repeat if self.repeat > 1 else ''),
                 'scroll': 'Scroll %s' % ('up' if self.dy < 0 else 'down' if self.dy else 'sideways'), 'drag': 'Drag with the mouse', 'wait': 'Wait',
                 'zoom': 'Look closer', 'switch_window': 'Switch to window %s' % self.window, 'open_app': 'Open the app "%s"' % self.text}[self.type]
 
@@ -104,6 +113,7 @@ def parse(given, elements):
     a = Action(given['action'], *(number(given.get(k)) for k in ('element', 'x', 'y')), dx=number(given.get('dx')) or 0, dy=number(given.get('dy')) or 0,
                ms=number(given.get('ms')) or 0, window=number(given.get('window')))
     a.text, a.keys = (given.get(k) if isinstance(given.get(k), str) else '' for k in ('text', 'keys'))
+    a.repeat, a.by_key = min(100, max(1, number(given.get('repeat')) or 1)), given.get('by_key') is True
     if a.element is not None:  # models often write click with a number instead of element_click
         a.type = {'click': 'element_click', 'type': 'element_type'}.get(a.type, a.type)
         a.target = next((e for e in elements if e.id == a.element), None)
@@ -117,10 +127,15 @@ def parse(given, elements):
         a.x = a.y = None  # the number counts, not a guessed position
     if a.type in ('element_click', 'element_type') and not a.target: raise ValueError('%s needs the number of an item' % a.type)
     if a.type == 'element_type' and a.target.role in NOT_FIELDS: raise ValueError('item %d is a %s, not a text field. Use element_click to press it, or type to send keys to the window' % (a.element, a.target.role))
-    if a.type in CLICKS and not a.target and (a.x is None or a.y is None): raise ValueError('%s needs an item number, or x and y' % a.type)
-    if a.type in ('type', 'element_type', 'open_app') and not a.text: raise ValueError('%s needs text' % a.type)
+    if a.type in CLICKS + ('move',) and not a.target and (a.x is None or a.y is None): raise ValueError('%s needs an item number, or x and y' % a.type)
+    if a.type in CLICKS and a.keys:
+        a.keys = '+'.join(inputs.combo(a.keys))
+        if any(k not in ('ctrl', 'shift', 'alt') for k in a.keys.split('+')): raise ValueError('with a click, keys can only be ctrl, shift or alt')
+    if a.type in ('type', 'element_type', 'open_app', 'open_url') and not a.text: raise ValueError('%s needs text' % a.type)
     if len(a.text) > 4000: raise ValueError('at most 4000 characters fit in one action')
-    if a.type == 'key': a.keys = '+'.join(inputs.combo(a.keys))
+    if a.type in KEYED: a.keys = '+'.join(inputs.combo(a.keys))
+    if a.type == 'key' and a.repeat > 1 and (a.keys in ASK_KEYS or a.keys.startswith('alt+')): raise ValueError('%s cannot be repeated' % a.keys)
+    if a.type == 'open_url': a.text = address(a.text)
     if a.type == 'switch_window' and a.window is None: raise ValueError('switch_window needs the number of a window')
     if a.type == 'zoom':
         a.region = [number(v) for v in given['region']] if isinstance(given.get('region'), list) and len(given['region']) == 4 else None
@@ -132,6 +147,23 @@ def parse(given, elements):
     return a
 
 
+def address(text):
+    """A web address that may be opened. ValueError for anything that is not a public page, such as a file, a command or a device at home."""
+    t = text.strip()
+    if '://' not in t and re.match(r'[\w-]+(\.[\w-]+)+(/|$)', t): t = 'https://' + t
+    try:
+        u = urlsplit(t)
+        host = (u.hostname or '').rstrip('.')
+        u.port
+    except ValueError: raise ValueError('this is not a web address') from None
+    if u.scheme not in ('http', 'https') or not host or len(t) > 2000 or re.search(r'[\s\x00-\x1f"<>|^`{}\\]', t): raise ValueError('open_url needs a web address that begins with https://')
+    if '@' in u.netloc: raise ValueError('addresses with a name or password in them are not opened')
+    try: inside = not ipaddress.ip_address(host).is_global
+    except ValueError: inside = '.' not in host or host.endswith(('.localhost', '.local', '.internal', '.lan', '.home', '.arpa')) or re.search(r'(^|\.)(\d+|0x[\da-f]*)$', host) is not None
+    if inside: raise ValueError('addresses on this PC or a private network are not opened')
+    return t
+
+
 def own(w): return OWN_TITLE.lower() in w.title.lower()
 
 
@@ -139,10 +171,18 @@ def blocked(w, more=frozenset()):
     """Why this window is off limits, or ''."""
     if own(w): return 'this is the app itself, where you give your permission'
     if not w.process: return 'Windows does not say which program this is'
+    if w.admin: return 'it runs as administrator'
     if w.process in BLOCKED_PROCESSES: return w.process + ' is always off limits'
     if w.process in more: return w.process + ' is on your list of blocked apps'
     if w.process == 'explorer.exe' and RUN_BOX.match(w.title): return "Windows' Run window is always off limits"
     return ''
+
+
+def shield(w):
+    """Which security window of Windows this is, or ''. Nothing may be done until the user has closed it."""
+    if not w or own(w): return ''
+    if w.process in SECURE_PROCESSES or SHIELD_TITLES.search(w.title): return 'a security window'
+    return 'a window that runs as administrator ("%s")' % w.title[:80] if w.admin else ''
 
 
 def secure(w, locked=False):
@@ -166,11 +206,11 @@ def check(a, ctx):
 
 def auto_limit(a, ctx):
     w, typing = ctx.window, a.type in ('type', 'element_type')
-    if a.type in ('zoom', 'wait', 'switch_window', 'open_app'): return ''
+    if a.type in ('zoom', 'wait') + GOES: return ''
     if w.process == 'smartscreen.exe' or WARNING.search(w.title): return 'This is a security warning of Windows. The user has to answer it.'
-    into = a.target or (ctx.focused if typing or a.type == 'key' else None)
+    into = a.target or (ctx.focused if typing or a.type in KEYED else None)
     if typing and into and SECRET_FIELD.search(into.name): return 'This field is for a password or card details. The user has to type that.'
-    if w.process in RUNNERS and ('\n' in a.text if typing else a.type == 'key' and a.keys.split('+')[-1] == 'enter'):
+    if w.process in RUNNERS and ('\n' in a.text if typing else a.type in KEYED and a.keys.split('+')[-1] == 'enter'):
         if w.process != 'explorer.exe': return 'Enter starts a program here. Use open_app instead.'
         if not into: return 'It is not clear what Enter would do here. Click on the item first.'
         field = into.role in ('Edit', 'ComboBox') and not re.search(r'search', into.name, re.I)
@@ -195,12 +235,15 @@ def judge(a, ctx):
     if a.type == 'open_app':
         if BLOCKED_APPS.search(a.text): return Decision('refuse', 'This program is always off limits.')
         return Decision('ask', 'You want to be asked before every action.', True) if ctx.ask == 'every' else Decision('allow')
+    if a.type == 'open_url':
+        if brain.secret(a.text): return Decision('refuse', 'Not opened, because %s.' % brain.secret(a.text))
+        return Decision('ask', 'You want to be asked before every action.') if ctx.ask == 'every' else Decision('allow')
     if not w: return Decision('refuse', 'There is no window to work in.')
     why = blocked(w, ctx.blocked)
     if why: return Decision('refuse', 'Not in this window: %s.' % why)
     if secure(w): return Decision('refuse', 'This is a sign-in or security window. The user has to do that.')
     t, typing = a.target, a.type in ('type', 'element_type')
-    into = t or (ctx.focused if typing or a.type == 'key' else None)
+    into = t or (ctx.focused if typing or a.type in KEYED else None)
     if typing:
         if into and into.password: return Decision('refuse', 'Passwords are never typed. The user has to do that.')
         if card_number(a.text): return Decision('refuse', 'This looks like a card number. The user has to type that.')
@@ -208,7 +251,7 @@ def judge(a, ctx):
         if brain.secret(a.text): return Decision('refuse', 'Not typed, because %s.' % brain.secret(a.text))
         if w.process in RUNNERS and '\n' in a.text: return Decision('ask', 'Enter can start a program here.')
         if '\n' in a.text and sends(w): return Decision('ask', 'Enter can send a message here.')
-    if a.type == 'key':
+    if a.type in KEYED:
         no = key_rule(a, w, into)
         if no: return no
     if a.type in CLICKS:
@@ -229,7 +272,6 @@ def sends(w): return bool(CHAT.search(w.process) or CHAT_TITLE.search(w.title))
 def key_rule(a, w, into):
     k = a.keys
     if k in NO_KEYS or k.split('+')[0] == 'win' and k not in WIN_OK: return Decision('refuse', 'This key is not allowed. Use switch_window or open_app instead.')
-    if k in ('alt+tab', 'alt+shift+tab'): return Decision('refuse', 'Use switch_window instead.')
     if k in ASK_KEYS: return Decision('ask', ASK_KEYS[k], True)
     if k in ('delete', 'shift+delete', 'ctrl+d') and (w.process == 'explorer.exe' or sends(w)): return Decision('ask', 'This deletes something.')
     if k.split('+')[-1] in ('enter', 'space'):

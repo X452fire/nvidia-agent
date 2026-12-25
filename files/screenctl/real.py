@@ -1,27 +1,49 @@
 """The real screen, mouse and keyboard, in one place. The tests put a stand-in here."""
-import ctypes, logging, subprocess, time
-from ctypes import wintypes as W
+import logging, os, subprocess, threading, time
 
 import attach
-from . import capture, glow, inputs, uia, win
+from . import capture, glow, inputs, takeover, uia, win
 from .policy import BLOCKED_APPS
 
 log = logging.getLogger('room')
 user32 = win.user32
-user32.WindowFromPoint.argtypes, user32.WindowFromPoint.restype = [W.POINT], W.HWND
-user32.GetAncestor.argtypes, user32.GetAncestor.restype = [W.HWND, W.UINT], W.HWND
+SHORT = 30  # characters that are typed key by key; longer texts are pasted
 
 
 class Screen:
-    front, windows, locked = staticmethod(win.foreground), staticmethod(win.windows), staticmethod(win.locked)
+    front, windows, locked = staticmethod(win.foreground), staticmethod(win.windows), staticmethod(win.barrier)
     grab, glow = staticmethod(capture.grab), glow.GLOW
-    focused, same, invoke, set_text = staticmethod(uia.focused), staticmethod(uia.same), staticmethod(uia.invoke), staticmethod(uia.set_text)
-    click, drag, scroll, type_text, key, cursor = (staticmethod(f) for f in (inputs.click, inputs.drag, inputs.scroll, inputs.type_text, inputs.key, inputs.cursor))
+    focused, same, point = staticmethod(uia.focused), staticmethod(uia.same), staticmethod(uia.point)
+    invoke = set_text = staticmethod(lambda *a: False)  # no shortcuts past the mouse and keyboard: the user sees each action, and programs react as usual
+    move, click, scroll, key, hold, held, cursor = (staticmethod(f) for f in (inputs.glide, inputs.click, inputs.scroll, inputs.key, inputs.hold, inputs.held, inputs.cursor))
     names = None  # what the Start menu can open: {name: id}
+
+    def __init__(self):
+        self.hands = takeover.Watcher()
+        threading.Thread(target=self.warm, daemon=True).start()
+
+    def warm(self):
+        """The list of the Start menu takes a second or two, so it is read before it is needed."""
+        try: self.apps()
+        except (OSError, subprocess.TimeoutExpired) as e: log.info('Start menu not read yet: %r', e)
+
+    def drag(self, path):
+        inputs.glide(*path[0])
+        inputs.drag(path)
+
+    def type_text(self, text, stopped=None, by_key=False):
+        """Short texts go key by key, longer ones through the clipboard, which is faster and does not garble them. Line breaks at the end are the Enter key."""
+        body = text.replace('\r\n', '\n').rstrip('\n')
+        if by_key or '\t' in body or len(body) <= SHORT and '\n' not in body: return inputs.press_text(text)
+        before = uia.content()
+        if not inputs.paste(body, (lambda: uia.content() != before) if before is not None else None):
+            log.info('pasting did not work here, so the text is typed')
+            inputs.press_text(body)
+        if text.endswith('\n'): inputs.press_text('\n' * (len(text.replace('\r\n', '\n')) - len(body)))
 
     def refresh(self, w): return win.window(w.hwnd)
     def snapshot(self, w): return uia.snapshot([w.hwnd] + [p.hwnd for p in win.popups(w)])
-    def at(self, x, y): return win.window(user32.GetAncestor(user32.WindowFromPoint(W.POINT(x, y)), 2))
+    at = staticmethod(win.at)
 
     def activate(self, w):
         """Brings a window to the front. True when it is there."""
@@ -30,7 +52,9 @@ class Screen:
             if user32.GetForegroundWindow() == w.hwnd: return True
             inputs.nudge()
             user32.SetForegroundWindow(w.hwnd)
-            time.sleep(0.15)
+            for _ in range(15):
+                if user32.GetForegroundWindow() == w.hwnd: return True
+                time.sleep(.01)
         return user32.GetForegroundWindow() == w.hwnd
 
     def apps(self):
@@ -51,3 +75,12 @@ class Screen:
         if BLOCKED_APPS.search(fits[0]) or BLOCKED_APPS.search(names[fits[0]]): return 'Not opened: this program is always off limits.'
         subprocess.Popen(['explorer.exe', 'shell:AppsFolder\\' + names[fits[0]]])
         return 'Opened "%s".' % fits[0]
+
+    def open_url(self, url):
+        """In the user's own browser. policy.address has checked it."""
+        inputs.nudge()  # so that the browser may come to the front
+        try: os.startfile(url)
+        except OSError as e:
+            log.warning('address not opened: %r', e)
+            return 'Not opened: Windows has no browser for it.'
+        return 'Opened %s.' % url[:200]

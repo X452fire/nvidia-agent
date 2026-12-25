@@ -15,6 +15,12 @@ for f, args, back in (
         ('GetDpiForWindow', [W.HWND], W.UINT), ('OpenInputDesktop', [W.DWORD, W.BOOL, W.DWORD], W.HANDLE), ('CloseDesktop', [W.HANDLE], W.BOOL),
         ('GetUserObjectInformationW', [W.HANDLE, ctypes.c_int, ctypes.c_void_p, W.DWORD, ctypes.POINTER(W.DWORD)], W.BOOL)):
     getattr(user32, f).argtypes, getattr(user32, f).restype = args, back
+user32.WindowFromPoint.argtypes, user32.WindowFromPoint.restype = [W.POINT], W.HWND
+user32.GetAncestor.argtypes, user32.GetAncestor.restype = [W.HWND, W.UINT], W.HWND
+advapi32, kernel32.GetCurrentProcess.restype = ctypes.WinDLL('advapi32', use_last_error=True), W.HANDLE
+advapi32.OpenProcessToken.argtypes, advapi32.GetTokenInformation.argtypes = [W.HANDLE, W.DWORD, ctypes.POINTER(W.HANDLE)], [W.HANDLE, ctypes.c_int, ctypes.c_void_p, W.DWORD, ctypes.POINTER(W.DWORD)]
+advapi32.GetSidSubAuthorityCount.argtypes, advapi32.GetSidSubAuthorityCount.restype = [ctypes.c_void_p], ctypes.POINTER(ctypes.c_ubyte)
+advapi32.GetSidSubAuthority.argtypes, advapi32.GetSidSubAuthority.restype = [ctypes.c_void_p, W.DWORD], ctypes.POINTER(W.DWORD)
 kernel32.OpenProcess.argtypes, kernel32.OpenProcess.restype = [W.DWORD, W.BOOL, W.DWORD], W.HANDLE
 kernel32.QueryFullProcessImageNameW.argtypes, kernel32.CloseHandle.argtypes = [W.HANDLE, W.DWORD, W.LPWSTR, ctypes.POINTER(W.DWORD)], [W.HANDLE]
 
@@ -28,6 +34,7 @@ class Window:
     rect: tuple
     pid: int = 0
     small: bool = False  # minimised
+    admin: bool = False  # runs with more rights than this app, so Windows would drop every click
 
 
 def _text(call, hwnd):
@@ -51,6 +58,31 @@ def _process(pid):
     finally: kernel32.CloseHandle(h)
 
 
+LEVELS = {}  # {(pid, program): whether it has more rights}
+
+
+def _level(process):
+    token = W.HANDLE()
+    if not advapi32.OpenProcessToken(process, 8, ctypes.byref(token)): return 0x3000 if ctypes.get_last_error() == 5 else None  # not even this is allowed: more rights than this app
+    try:
+        n, b = W.DWORD(), ctypes.create_string_buffer(256)
+        if not advapi32.GetTokenInformation(token, 25, b, 256, ctypes.byref(n)): return None
+        sid = ctypes.c_void_p.from_buffer(b).value
+        return advapi32.GetSidSubAuthority(sid, advapi32.GetSidSubAuthorityCount(sid).contents.value - 1).contents.value
+    finally: kernel32.CloseHandle(token)
+
+
+def _admin(pid, process):
+    """Whether this program runs as administrator while this app does not."""
+    if (pid, process) not in LEVELS:
+        if len(LEVELS) > 500: LEVELS.clear()
+        h = kernel32.OpenProcess(0x1000, False, pid)
+        theirs = _level(h) if h else None
+        if h: kernel32.CloseHandle(h)
+        LEVELS[pid, process] = theirs is not None and theirs > (_level(kernel32.GetCurrentProcess()) or 0x2000)
+    return LEVELS[pid, process]
+
+
 def _rect(hwnd):
     r = W.RECT()
     if dwm.DwmGetWindowAttribute(W.HWND(hwnd), 9, ctypes.byref(r), ctypes.sizeof(r)): user32.GetWindowRect(hwnd, ctypes.byref(r))  # 9: without the invisible border
@@ -60,15 +92,18 @@ def _rect(hwnd):
 def window(hwnd):
     if not hwnd or not user32.IsWindow(hwnd): return None
     pid = _pid(hwnd)
-    process = _process(pid)
+    process = host = _process(pid)
     if process == 'applicationframehost.exe':  # a frame around a Store app: the app inside counts
         inside = []
         user32.EnumChildWindows(hwnd, EACH(lambda h, _: inside.append(h) or True), 0)
         process = next((p for p in (_process(_pid(h)) for h in inside if _pid(h) != pid) if p), process)
-    return Window(hwnd, _text(user32.GetWindowTextW, hwnd), process, _text(user32.GetClassNameW, hwnd), _rect(hwnd), pid, bool(user32.IsIconic(hwnd)))
+    cls = _text(user32.GetClassNameW, hwnd)
+    title = '' if cls == GLOW else _text(user32.GetWindowTextW, hwnd)  # asking the glow would wait until its own thread answers, a tenth of a second each time
+    return Window(hwnd, title, process, cls, _rect(hwnd), pid, bool(user32.IsIconic(hwnd)), _admin(pid, host))
 
 
 def foreground(): return window(user32.GetForegroundWindow())
+def at(x, y): return window(user32.GetAncestor(user32.WindowFromPoint(W.POINT(x, y)), 2))
 
 
 def _hidden(hwnd):
@@ -104,3 +139,14 @@ def locked():
         b, n = ctypes.create_unicode_buffer(64), W.DWORD()
         return not user32.GetUserObjectInformationW(h, 2, b, 128, ctypes.byref(n)) or b.value.lower() != 'default'
     finally: user32.CloseDesktop(h)
+
+
+def barrier():
+    """What Windows shows instead of the normal screen, in words, or ''."""
+    h = user32.OpenInputDesktop(0, False, 1)
+    if not h: return 'its lock screen or a permission prompt'
+    try:
+        b, n = ctypes.create_unicode_buffer(64), W.DWORD()
+        name = b.value.lower() if user32.GetUserObjectInformationW(h, 2, b, 128, ctypes.byref(n)) else ''
+    finally: user32.CloseDesktop(h)
+    return '' if name == 'default' else 'the screen saver' if name == 'screen-saver' else 'its lock screen or a permission prompt'

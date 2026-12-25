@@ -28,7 +28,7 @@ Talking over the AI for about a quarter of a second silences it at once. What ha
 - nothing, a cough, or the AI's own voice from the speakers: the answer goes on from the sentence that was cut.
 - "stop", "never mind": the running work is stopped as well.
 - more words before the answer began: both parts become one request.
-- a new request while tools are at work: that work is not broken off, the new request comes next.
+- a new request while tools are at work: that work is not broken off, the new request comes next. While the screen is being controlled, it goes into that task instead (see screen-control.md).
 
 "Say that again" repeats the last answer. "Goodbye" ends the voice chat, and so does silence (2 minutes unless changed). Work that is still running goes on.
 

@@ -10,13 +10,27 @@
 |---|---|
 | off (default) | nothing; the brain does not even know the tool |
 | look | picture and items of a window, zoom, look at another open window |
-| control | also click, type, keys, scroll, drag, switch window, open an app from the Start menu |
+| control | also move, click (left, right, middle, double, triple, with keys held), type, press and hold keys, scroll, drag, switch window, open an app or a web address |
 
 **Always refused:** this app, terminals, Task Manager, registry editor, password managers, Windows security prompts, sign-in windows,
-password fields, one-time codes, card numbers, the Windows key, Alt+Tab, Ctrl+Alt+Del.
+password fields, one-time codes, card numbers, the Windows key, Ctrl+Alt+Del, windows that run as administrator.
 **Asks first in Manual mode:** send, buy, pay, delete, install, sign out and similar buttons, Enter in chats and mail, Save As windows, places it cannot name.
 **Stops it:** Ctrl+Alt+Pause, Ctrl+Alt+Esc, the red Stop buttons, switching it off, 25 steps, 300 s, going round in circles, two denials.
-Moving the mouse pauses it. Everything is logged in `%LOCALAPPDATA%\NvidiaAgent\screen-audit.jsonl` (5 MB at most, then one older file).
+Your own mouse or keyboard pauses it. Everything is logged in `%LOCALAPPDATA%\NvidiaAgent\screen-audit.jsonl` (5 MB at most, then one older file).
+
+## When you step in
+- **Your mouse or keyboard** (`takeover.py`, Windows Raw Input): it stops at once, also in the middle of typing or dragging, and lets go of every key and
+  button. The page says why it is paused, and the glow goes off. It goes on 3 seconds after you stop, or when you press Resume, always with a fresh look; the
+  rest of the old plan is dropped. A movement under 0.08 s or back and forth counts as a bumped desk. Using this app's own page does not count.
+- **A message in the chat, or by voice, while it works** goes into the running task. Actions not done yet are dropped and planned again; the newest message counts.
+- **"stop"** ends the task and the glow at once. "pause" and "resume" work as words too; after "pause" it waits for you and does not go on by itself.
+- **Security prompts, the lock screen, administrator windows**: nothing is done until they are gone, at most 5 minutes, then a fresh look.
+- **An action that changes nothing twice** is refused the third time. It has to try another way, and if that fails too, it stops and says what it tried.
+- After each action it compares the screen before and after, and the model is told whether anything changed.
+
+## Mouse and keyboard
+Everything goes through `SendInput` with the real cursor. Up to 30 characters are typed key by key, longer text is pasted; then the clipboard is put back as it
+was, and the text stays out of the clipboard history. The model can ask for key by key with `by_key`. Web addresses, apps and shortcuts come before clicking.
 
 ## Auto mode
 While the switch below the chat is on Auto, the screen agent asks nothing: no cards, also not with "before every action", and no confirmation when control
@@ -42,6 +56,29 @@ Clicks go through, it never gets the keyboard, and it is not in Alt+Tab. It fade
 - Games in exclusive full screen can hide it.
 
 `tests/glow_real.py` shows the real glow for a few seconds and checks all this against Windows; run it by hand.
+
+## Tested with real input (25 December 2026)
+`tests/hands_real.py`, 2560x1600 at 125%, prepared replies instead of a model. Only the scratch window (`tests/scratch_window.cs`) and an own Notepad tab could be reached. It was run with the version this one is made from; the screen control code is the same.
+
+| What | Result |
+|---|---|
+| Clicks at six places | 0 pixels off; in a large window with the picture at 53%: at most 1 pixel |
+| Right, middle, double, triple click, click with Ctrl+Shift | pass |
+| Typing key by key, pasting with special characters, clipboard as before | pass |
+| Ctrl+L, a key five times, a key held for half a second, scrolling, dragging | pass |
+| Password field | refused, nothing arrived |
+| Button that does nothing | pressed twice, then given up with the reason |
+| Notepad: open, new tab, sentence, Ctrl+S, Save button, 80 lines, scroll, drag to select | pass; file right on disk, the user's own tabs unchanged |
+| Mouse or key while it types | 26 of 225 letters, then paused; new look 3.7 s after the movement began |
+| Mouse during a drag | broken off and let go, 6 of 6 |
+| Message in the middle | the waiting click was dropped |
+| Ctrl+Alt+Pause while it types | over within 0.1 s, glow gone, no key left pressed |
+| Nemotron 3.5 Super with real input: two clicks, a name, scrolling, a poem, and a change of plan in the middle | right, 1 of 1, 47 s; the list ended at row 37, with row 40 in view |
+
+The user's input in these tests came from a program, not from a hand. One step takes about 1.4 s without the model.
+
+Found this way and fixed: with the glow on, every list of windows waited for the glow's own thread (a step took 6.5 s instead of 1.4 s); a dialog that opens during a look
+was missed; dialogs with many files lost their name field and Save button, because only 80 items are listed.
 
 ## Tested
 | What | How |
@@ -70,10 +107,13 @@ model has to give the item's name as well; if the name fits exactly one item, th
 saw it on the next look and started again.
 
 ## Not tested
-- Real clicks, typing and keys (`inputs.py`, `real.activate`, `real.open_app`, `uia.invoke`, `uia.set_text`). They need the acceptance tests on the real
-  screen.
+- A real hand on the mouse or keyboard, and a touch screen (only input made by a program).
+- A real permission prompt, lock screen or administrator window (only stand-ins; they may not be touched).
+- Spoken messages during a screen task with a real microphone.
+- Real input on a second screen or with other scaling (only calculated).
+- Alt+Tab and opening a web address with real input (only stand-ins).
 - Pictures with a real model: NVIDIA's content check for pictures was down on every try (24 and 25 December 2026). The agent then works from the item list alone,
   so programs that list no items cannot be used until pictures work again.
-- Auto mode with a real model, or with real clicks.
+- Real models with real input in anything but the scratch window.
 - The glow on more than one real screen (only with stand-ins).
 - Other screens, other scaling (this PC: one screen, 2560x1600 at 125%).

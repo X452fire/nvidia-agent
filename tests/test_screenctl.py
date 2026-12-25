@@ -17,7 +17,7 @@ SENT=[]; REAL_SEND=inputs._send
 inputs._send=lambda *i: SENT.append(i)   # the real mouse and keyboard are out of reach from here on
 kill.down=lambda vk: False               # nor does the real keyboard stop a test
 AU=os.path.join(tempfile.mkdtemp(),'audit.jsonl'); audit.PATH=AU; audit.SHOTS=os.path.dirname(AU)+r'\shots'
-agent.CALM=.3; stable_wait=stable.wait
+agent.CALM=agent.BARRIER=.3; stable_wait=stable.wait
 def lines(): return [json.loads(x) for x in open(AU,encoding='utf8')] if os.path.exists(AU) else []
 OWN=Window(1,'Nvidia Orchestration Room','msedge.exe','Chrome_WidgetWin_1',(0,0,1000,800),11)
 NOTE=Window(2,'Untitled - Notepad','notepad.exe','Notepad',(100,100,900,700),22)
@@ -29,9 +29,15 @@ class Lamp:
     def __init__(s): s.did=[]; s.where=None
     def start(s,where): s.did.append('on'); s.where=where
     def stop(s): s.did.append('off')
+class Hands:
+    """Stands in for the user's own mouse and keyboard."""
+    def __init__(s): s.works=False; s.at=s.any=s.typed=0; s.what=''; s.did=[]
+    def start(s): s.did.append('on')
+    def stop(s): s.did.append('off')
+    def do(s,what='used the keyboard'): s.works=True; s.what=what; s.at=s.any=time.monotonic()
 class Fake:
     """The screen: windows from front to back, items per window. Records what would have been done."""
-    def __init__(s,*w): s.glow=Lamp(); s.w=list(w) or [OWN,NOTE]; s.items={2:[E(1,'MenuItem','File'),E(2,'Edit','Text editor'),E(3,'Button','Save'),E(4,'Button','Send'),E(5,'Edit','PIN',password=True)]}; s.texts={}; s.did=[]; s.lock=False; s.foc=None; s.on=None; s.shade=200; s.cur=(5,5); s.setok=True; s.inv=True; s.gone=False; s.top={}; s.snaps=0; s.dark=False
+    def __init__(s,*w): s.glow=Lamp(); s.w=list(w) or [OWN,NOTE]; s.items={2:[E(1,'MenuItem','File'),E(2,'Edit','Text editor'),E(3,'Button','Save'),E(4,'Button','Send'),E(5,'Edit','PIN',password=True)]}; s.texts={}; s.did=[]; s.lock=False; s.foc=None; s.on=None; s.shade=200; s.cur=(5,5); s.setok=True; s.inv=True; s.gone=False; s.top={}; s.snaps=0; s.dark=False; s.hands=Hands(); s.still=set(); s.moves=[]
     def front(s): return s.w[0] if s.w else None
     def windows(s): return list(s.w)
     def locked(s): return s.lock
@@ -48,13 +54,18 @@ class Fake:
     def at(s,x,y): return s.top.get((x,y)) or s.front()
     def activate(s,w): s.did.append(('front',w.hwnd)); s.w.sort(key=lambda x:x.hwnd!=w.hwnd); return True
     def rec(s,*a):
-        inputs._check(); s.did.append(a); s.shade=(s.shade+37)%200+40
+        inputs._check(); s.did.append(a); s.shade=s.shade if a[0] in s.still else (s.shade+37)%200+40
         if s.on: s.on(a)
     def invoke(s,e): return s.inv and (s.rec('invoke',e.name) or True)
     def set_text(s,e,t): return s.setok and (s.rec('set',e.name,t) or True)
     def click(s,x,y,b='left',n=1): s.rec('click',x,y,b,n)
     def key(s,k): s.rec('key',k)
-    def type_text(s,t,stopped=None): s.rec('type',t)
+    def type_text(s,t,stopped=None,by_key=False): s.rec('type',t,*(['by key'] if by_key else []))
+    def point(s,e): return (e.rect[0]+e.rect[2])//2,(e.rect[1]+e.rect[3])//2
+    def move(s,x,y): s.moves.append((x,y))
+    def hold(s,k,t): s.rec('hold',k,t)
+    def held(s,m,act): s.did.append(('down',*m)); act(); s.did.append(('up',*m))
+    def open_url(s,u): s.did.append(('url',u)); s.w.insert(0,SHOP); return 'Opened %s.'%u
     def scroll(s,x,y,dx,dy): s.rec('scroll',x,y,dx,dy)
     def drag(s,p): s.rec('drag',p)
     def cursor(s): return s.cur
@@ -66,7 +77,7 @@ def C(n): return {'action':'element_click','element':n,'name':NAME[n]}
 def T(n,t): return {'action':'element_type','element':n,'name':NAME[n],'text':t}
 class SJ:
     """Enough of a job for the loop."""
-    def __init__(s): s.id='job1'; s.cancel=threading.Event(); s.asking=False; s.cards=[]; s.asked=[]; s.answer=True; s.whole=False; s.on_ask=None
+    def __init__(s): s.id='job1'; s.said=[]; s.cancel=threading.Event(); s.asking=False; s.cards=[]; s.asked=[]; s.answer=True; s.whole=False; s.on_ask=None
     def step(s,sid,**f): s.cards.append(f)
     def stop(s): s.cancel.set()
     def ask(s,sid,plan,why):
@@ -187,7 +198,8 @@ def safety():
     ck('codes and card numbers',D(action='type',element=6,text='482913').kind=='refuse' and D(action='type',element=4,text='4111 1111 1111 1111').kind=='refuse' and D(action='type',element=4,text='482913').kind=='allow'); ck('keys and passwords in the text',D(action='type',element=4,text='nvapi-'+'x'*30).kind=='refuse')
     ck('sign-in windows',D(W('Sign in - Google Accounts - Google Chrome','chrome.exe'),action='click',element=1).kind=='refuse' and all(policy.secure(W(t,'x.exe')) for t in ('User Account Control','Windows Security','Sign in to your account')) and policy.secure(NOTE,True) and not policy.secure(NOTE) and policy.secure(W('','consent.exe')))
     ck('unknown places ask, and can be allowed for the app',[D(action='click',x=5,y=5).soft,D(action='click',element=5).soft,D(trusted=('notepad.exe',),action='click',x=5,y=5).kind]==[True,True,'allow'])
-    ck('forbidden keys',all(D(action='key',keys=k).kind=='refuse' for k in ('win','win+r','win+x','win+l','ctrl+shift+esc','alt+tab','ctrl+alt+delete','ctrl+alt+esc'))); ck('window keys',D(action='key',keys='win+up').kind=='allow')
+    ck('alt+tab changes windows, and only that',D(action='key',keys='alt+tab').kind=='allow' and D(mode='look',action='key',keys='alt+tab').kind=='refuse')
+    ck('forbidden keys',all(D(action='key',keys=k).kind=='refuse' for k in ('win','win+r','win+x','win+l','ctrl+shift+esc','ctrl+alt+delete','ctrl+alt+esc'))); ck('window keys',D(action='key',keys='win+up').kind=='allow')
     CH=W('Slack | general','slack.exe'); MA=W('Inbox - Gmail - Google Chrome','chrome.exe'); EX=W('Documents','explorer.exe')
     ck('enter in a chat asks',all(D(w,**k).kind=='ask' for w in (CH,MA) for k in (dict(action='key',keys='enter'),dict(action='key',keys='ctrl+enter'),dict(action='type',text='hi\n')))); ck('enter in Explorer asks',D(EX,action='key',keys='enter').kind=='ask' and D(EX,action='type',text='cmd\n').kind=='ask' and D(EX,action='key',keys='delete').kind=='ask')
     ck('enter in a search field does not, in a form it does',D(SHOP,focus=es[6],action='key',keys='enter').kind=='allow' and D(SHOP,focus=es[3],action='key',keys='enter').kind=='ask'); ck('enter on a Send button',D(focus=es[1],action='key',keys='space').kind=='ask'); ck('plain keys',all(D(action='key',keys=k).kind=='allow' for k in ('tab','ctrl+s','ctrl+a','down','enter')))
@@ -357,7 +369,7 @@ def auto():
         ck('Auto never touches %s %s'%(w.process,w.title),all(D(w,**k).kind=='refuse' for k in (dict(action='click',element=1),dict(action='click',element=8),dict(action='type',text='x'),dict(action='key',keys='enter'),dict(action='click',x=1,y=1))))
     ck('own list',D(more=('notepad.exe',),action='click',element=1).kind=='refuse'); ck('passwords, codes and cards',all(D(**k).kind=='refuse' for k in (dict(action='type',element=3,text='abc'),dict(action='type',text='abc',focus=es[2]),dict(action='type',element=6,text='482913'),dict(action='type',element=4,text='4111 1111 1111 1111'),dict(action='type',element=7,text='4111'),dict(action='type',text='4111',focus=es[6]),dict(action='type',element=4,text='nvapi-'+'x'*30))))
     ck('and fields that only look like one',all(policy.SECRET_FIELD.search(n) for n in ('Password','Card number','Name on card','Expiry date','MM / YY','CVC','Security code')) and not any(policy.SECRET_FIELD.search(n) for n in ('Name','Postcode','Business card notes','Search','Discount code')))
-    ck('keys that stay forbidden',all(D(action='key',keys=k).kind=='refuse' for k in ('win+r','win+x','ctrl+shift+esc','alt+tab','ctrl+alt+delete','ctrl+alt+esc'))); ck('no terminal through open_app',all(D(action='open_app',text=x).kind=='refuse' for x in ('Terminal','Windows PowerShell','Command Prompt','Aldra')))
+    ck('keys that stay forbidden',all(D(action='key',keys=k).kind=='refuse' for k in ('win+r','win+x','ctrl+shift+esc','ctrl+alt+delete','ctrl+alt+esc'))); ck('no terminal through open_app',all(D(action='open_app',text=x).kind=='refuse' for x in ('Terminal','Windows PowerShell','Command Prompt','Aldra')))
     ck('look mode only looks',all(D(mode='look',**k).kind=='refuse' for k in (dict(action='click',element=1),dict(action='type',text='a'),drag))); ck('off is off',D(mode='off',action='click',element=1).kind=='refuse')
     bar=lambda v='',n='Address Bar':E(9,'Edit',n,value=v); home=os.path.expanduser('~')
     for x in ('cmd','powershell -c dir','wt','C:\\Windows\\System32\\cmd.exe','"C:\\Windows\\System32\\cmd.exe" /k dir','%comspec%','C:\\x\\clean up.bat','notepad'): ck('no command through the address bar: '+x,D(EX,focus=bar(x),action='key',keys='enter').kind=='refuse' and D(EX,focus=bar(),action='type',text=x+'\n').kind=='refuse')
@@ -437,6 +449,197 @@ def glowing():
     try: SC.clean({'glow':1},SC.DEFAULTS); ck('odd value',False)
     except ValueError: ck('odd value',True)
 NAMES={'limits':'limits_'}
+from screenctl import effect,takeover,win
+def hands():
+    """What counts as the user's own hands, and what does not."""
+    def run(moves,step=.01):
+        d=takeover.Detector(); t=100.0
+        for x,y in moves:
+            t+=step
+            if d.move(x,y,t): return True
+        return False
+    ck('a clear movement counts',run([(12,3)]*15)); ck('a bumped desk does not',not run([(9,0),(-9,0),(7,2),(-8,-1)]*20)); ck('nor does a tiny push',not run([(3,1)]*8)); ck('slow drifting does not',not run([(1,0)]*300,.05)); ck('a flick counts at once',run([(200,30),(200,20)]))
+    d=takeover.Detector(); ck('one notch of the wheel is nothing, two are meant',not d.wheel(120,1) and d.wheel(120,1.2)); d=takeover.Detector(); ck('two notches far apart are nothing',not d.wheel(120,1) and not d.wheel(120,3)); d=takeover.Detector(); ck('touch',not d.touch(1) and d.touch(1.1))
+    d=takeover.Detector(); ck('devices that send positions',not d.move_to(10,10,1) and not d.move_to(30,10,1.05) and d.move_to(400,10,1.2))
+    page=[False,False]; W=lambda:takeover.Watcher(lambda:page[0],lambda:page[1]); inputs.SENT_AT[0]=0
+    w=W(); ck('a key counts',w.feed('key',False,True,50) and w.at==50 and w.typed==50 and 'keyboard' in w.what); w=W(); ck('a mouse button counts',w.feed('button',False,True,50) and w.at==50 and w.any==50)
+    w=W(); ck('what the app sends itself never counts',not any(w.feed(k,True,False,50,500,0) for k in ('key','button','move','wheel')) and (w.at,w.any,w.typed)==(0,0,0))
+    inputs.SENT_AT[0]=49.8; w=W(); ck('nor input without a device right after it',not w.feed('key',False,False,50) and w.feed('key',False,False,51)); inputs.SENT_AT[0]=0
+    page[0]=True; w=W(); ck('a click on this page is no takeover',not w.feed('button',False,True,50) and w.at==0 and w.any==50); page[:]=[False,True]; w=W(); ck('nor is writing in it, but it is noticed',not w.feed('key',False,True,50) and w.at==0 and w.typed==50)
+    w=takeover.Watcher(); w.start(); ok=w.works; w.stop(); ck('Windows delivers raw input, and the watcher ends',ok and not w.works and w.thread is None); w.start(); ok=w.works; w.stop(); ck('and starts again',ok)
+    r=lambda kind,dev,body:(ctypes.c_char*(24+len(body))).from_buffer_copy(kind.to_bytes(4,'little')+(24+len(body)).to_bytes(4,'little')+dev.to_bytes(8,'little')+bytes(8)+body)
+    real=takeover.user32.GetRawInputData; now=[None]
+    def give(h,k,buf,size,head): raw=bytes(now[0]); ctypes.memmove(buf,raw,len(raw)); return len(raw)
+    class U: GetRawInputData=staticmethod(give); GetSystemMetrics=staticmethod(lambda i:1000)
+    old=takeover.user32; takeover.user32=U
+    try:
+        key=lambda vk,up,mark=0:(0).to_bytes(2,'little')+int(up).to_bytes(2,'little')+bytes(2)+vk.to_bytes(2,'little')+bytes(4)+mark.to_bytes(4,'little'); mouse=lambda buttons,x,mark=0:bytes(4)+buttons.to_bytes(2,'little')+bytes(6)+x.to_bytes(4,'little',signed=True)+bytes(4)+mark.to_bytes(4,'little')
+        def see(kind,dev,body): page[:]=[False,False]; v=W(); now[0]=r(kind,dev,body); v._raw(0); return v.at>0
+        ck('Windows\' own record of a key',see(1,7,key(65,False)) and not see(1,7,key(65,True)) and not see(1,0,key(65,False,inputs.MARK)) and not see(1,7,key(255,False))); ck('and of the mouse',see(0,7,mouse(1,0)) and see(0,7,mouse(0,-400)) and not see(0,7,mouse(2,0)) and not see(0,0,mouse(1,900,inputs.MARK)))
+    finally: takeover.user32=old
+TAB=lambda k='tab',**x:{'action':'key','keys':k,**x}
+def taken():
+    """The user takes the mouse or keyboard in the middle."""
+    def play(on,replies,s=None,**k):
+        s=s or Fake(NOTE); s.on=on(s); j=SJ(); return loop(replies,s,j,**k)
+    once=lambda what:lambda s:lambda a:s.hands.do(what) if len(acts(s))==1 else None
+    t0=time.time(); t,ok,s,j,seen=play(once('used the keyboard'),[call(TAB(),TAB(),TAB()),fin()]); b=body(seen[1][0][-1])
+    ck('a key of the user: the rest is dropped, a pause, a new look',ok and len(acts(s))==1 and s.snaps==2 and time.time()-t0>=.3 and 'used the keyboard' in b and 'were not done' in b,(s.did,b[:400])); ck('it says that it is paused, and that it goes on',any('Paused because you used the keyboard' in (c.get('paused') or '') for c in j.cards) and [c['paused'] for c in j.cards if 'paused' in c][-1]=='' and not j.asking); ck('both are in the log',{'paused','resumed','dropped'}<={l['event'] for l in lines()})
+    s=Fake(NOTE); real=s.rec; n=[0]
+    def rec(*a):
+        real(*a); n[0]+=1
+        if a[0]=='type': s.hands.do('moved the mouse'); inputs._check()
+    s.rec=rec; t,ok,s,j,seen=loop([call({'action':'type','text':'a long text'},TAB()),fin()],s); b=body(seen[1][0][-1]); ck('in the middle of typing: it ends right there',len(acts(s))==1 and 'Broken off in the middle' in b,(s.did,b[:300]))
+    s=Fake(NOTE)
+    def think(ms): s.hands.do('used the mouse'); return call(C(3))
+    t,ok,s,j,seen=loop([think,fin()],s); ck('while the model still thinks: its plan is not carried out',not acts(s) and s.snaps==2 and 'used the mouse first' in body(seen[1][0][-1]),s.did)
+    s=Fake(NOTE)
+    def end(ms): s.hands.do('used the mouse'); return fin('done')
+    ck('a finished task stays finished',loop([end],s)[:2]==('done',True))
+    # Resume at once, and a pause that the user asked for
+    agent.CALM=5
+    try:
+        s=Fake(NOTE); s.on=lambda a:(s.hands.do(),threading.Timer(.4,agent.resume).start()) if len(acts(s))==1 else None; t0=time.time(); t,ok,s,j,seen=loop([call(TAB()),call(TAB(),plan='b'),fin()],s); ck('Resume goes on at once, after a new look',ok and .35<time.time()-t0<2.5 and len(acts(s))==2 and s.snaps==3,time.time()-t0)
+        s=Fake(NOTE); s.on=lambda a:(agent.tell('Pause please.'),threading.Timer(.5,lambda:agent.tell('ok, continue')).start()) if len(acts(s))==1 else None; agent.CALM=.05; t0=time.time(); j=SJ(); t,ok,s,j,seen=loop([call(TAB(),TAB()),call(TAB(),plan='b'),fin()],s,j); ck('"pause" waits for the user, however long',ok and time.time()-t0>.5 and len(acts(s))==2 and any('Press Resume or write' in (c.get('paused') or '') for c in j.cards) and not j.said,(time.time()-t0,s.did))
+        s=Fake(NOTE); s.on=lambda a:(agent.tell('pause'),threading.Timer(.3,lambda:agent.tell('use the blue one')).start()) if len(acts(s))==1 else None; t,ok,s,j,seen=loop([call(TAB()),fin()],s); ck('a message ends the pause too',ok and any('use the blue one' in str(m['content']) for m in seen[1][0]))
+    finally: agent.CALM=.3
+    s=Fake(NOTE); s.on=lambda a:(s.hands.do(),threading.Timer(.1,kill.trip).start())
+    try: loop([call(TAB())],s); ck('the stop key also ends a pause',False)
+    except agent.Halted: ck('the stop key also ends a pause',s.glow.did==['on','off'] and s.hands.did==['on','off'] and agent.CURRENT[0] is None)
+    dark=[]; s=Fake(NOTE); s.on=lambda a:(s.hands.do(),threading.Timer(.15,lambda:dark.append(s.glow.where())).start()) if len(acts(s))==1 else None; loop([call(TAB()),fin()],s); ck('no glow while the user has the mouse',dark==[None],dark)
+    s=Fake(NOTE); loop([fin()],s,mode='look'); ck('Look mode never pauses for the mouse',s.hands.did==['off'])
+    s=Fake(OWN,NOTE); s.hands.typed=time.monotonic()+.3; w=agent.WRITING; agent.WRITING=.1; t0=time.time(); j=SJ(); loop([call(C(3)),fin()],s,j); agent.WRITING=w; ck('while the user writes in this page, no window is put over it',time.time()-t0>.3 and any(c.get('paused')=='Waiting while you write' for c in j.cards) and acts(s)==[('invoke','Save')])
+    s=Fake(NOTE); s.on=lambda a:s.hands.do('moved the mouse'); g=agent.GIVE_UP; agent.GIVE_UP=.1; agent.CALM=9; t,ok,*_=loop([call(TAB()),fin()],s); agent.GIVE_UP,agent.CALM=g,.3; ck('it does not wait for ever',not ok and 'paused for' in t,t)
+def mail():
+    """New messages while it works."""
+    ck('no task: nobody takes the message',agent.tell('hello')=='' and not agent.resume())
+    s=Fake(NOTE); s.on=lambda a:agent.tell('Write it in French instead') if len(acts(s))==1 else None; j=SJ(); t,ok,s,j,seen=loop([call(TAB(),C(3)),call(C(3),plan='b'),fin()],s,j); m=[x for x in seen[1][0] if '[New message from the user while you were working]' in str(x['content']) and x['role']=='user']
+    ck('it arrives in the middle: what was left is dropped, then a new look',len(m)==1 and 'French' in m[0]['content'] and seen[1][0][-2] is m[0] and 'sent a new message' in body(seen[1][0][-1]) and [a[0] for a in acts(s)]==['key','invoke'] and s.snaps==3,(s.did,body(seen[1][0][-1])[:300])); ck('told that the newest counts','the newest message counts' in seen[0][0][0]['content']); ck('kept for the answer and the chat',j.said==['Write it in French instead']); ck('no pause for a message',not any(c.get('paused') for c in j.cards))
+    s=Fake(NOTE)
+    def late(ms): agent.tell('and make it bold'); return fin('done without bold')
+    t,ok,s,j,seen=loop([late,fin('done with bold')],s); ck('one that comes while the model finishes is not lost',t=='done with bold' and any('make it bold' in str(m['content']) for m in seen[1][0]) and 'sent a new message first' in body(seen[1][0][-1]))
+    s=Fake(NOTE)
+    def two(ms): agent.tell('red'); agent.tell('no, blue'); return call(TAB())
+    t,ok,s,j,seen=loop([two,fin()],s); x=[str(m['content']) for m in seen[1][0]]; ck('two messages, in order',not acts(s) and [i for i,c in enumerate(x) if c.endswith('\nred')]<[i for i,c in enumerate(x) if c.endswith('no, blue')],x[-3:])
+    got=[]; s=Fake(NOTE); s.on=lambda a:got.extend(agent.tell(t) for t in ('stop','Stop!','please stop the task now','cancel that','stop it right now','stop doing it with the mouse and use the keyboard','stop at row 5','wait','resume','continue with the second one','pause the task','go on')) if len(acts(s))==1 else None; loop([call(TAB()),fin()],s); ck('stop, pause and go on are understood, and other words are messages',got==['stop']*5+['told']*2+['paused','resumed','told','paused','resumed'],got)
+    s=Fake(NOTE); t0=time.time(); s.on=lambda a:threading.Timer(.15,lambda:agent.tell('hurry')).start(); loop([call(TAB(),{'action':'wait','ms':5000}),fin()],s); ck('a wait ends when a message comes',time.time()-t0<2)
+def noeffect():
+    """Every action is looked at, and nothing is tried a third time."""
+    E1=effect; b=lambda im:E1.grey(capture.Frame(im,(0,0))); base=Image.new('RGB',(400,300),(200,200,200)); caret=base.copy(); ImageDraw.Draw(caret).rectangle((50,50,51,70),fill=(0,0,0)); word=base.copy(); ImageDraw.Draw(word).rectangle((50,50,70,60),fill=(0,0,0))
+    ck('the text cursor is no change, a word is',not E1.differs(b(base),b(caret)) and E1.differs(b(base),b(word)) and not E1.differs(b(base),b(base)) and E1.differs(b(base),b(base.resize((9,9))))); ck('only the button lit up',not E1.outside(b(base),b(word),(45,45,80,80)) and E1.outside(b(base),b(word),(0,0,60,60)))
+    t,ok,s,j,seen=loop([call(C(3)),fin()]); ck('a change is reported','Pressed. The screen changed.' in body(seen[1][0][-1])); ck('the mouse goes to the item first',s.moves==[(420,135)],s.moves)
+    s=Fake(NOTE); s.still={'invoke'}; t,ok,s,j,seen=loop([call(C(3),TAB()),fin()],s); ck('nothing changed: the rest waits for a new look',len(acts(s))==1 and 'Nothing on the screen changed' in body(seen[1][0][-1]) and 'were not done' in body(seen[1][0][-1]))
+    s=Fake(NOTE); s.still={'invoke'}; t,ok,s,j,seen=loop([call(C(3),plan='a'),call(C(3),plan='b'),call(C(3),plan='c'),call(TAB('ctrl+p'),plan='d'),fin()],s); ck('twice without effect: not a third time',[a[0] for a in acts(s)]==['invoke','invoke','key'] and 'Do not do this a third time' in body(seen[2][0][-1]) and 'Use a different method' in body(seen[3][0][-1]) and ok,(s.did,body(seen[3][0][-1])[:300]))
+    s=Fake(NOTE); s.still={'invoke','key'}; t,ok,s,j,seen=loop([call(C(3),plan='a'),call(C(3),plan='b'),call(TAB('ctrl+p'),plan='c'),call(TAB('enter'),plan='d'),fin()],s); ck('another way does nothing either: it ends and says what was tried',not ok and len(acts(s))==3 and 'Click Button "Save" (2 times)' in t and 'Press ctrl+p' in t,t)
+    s=Fake(NOTE); s.still={'invoke'}; s.on=lambda a:s.still.clear() if len(acts(s))==2 else None; t,ok,s,j,seen=loop([call(C(3),plan='a'),call(C(3),plan='b'),call(TAB(),plan='c'),call(C(3),plan='d'),fin()],s); ck('something worked: the counting starts again',ok and len(acts(s))==4,s.did)
+    s=Fake(NOTE); s.still={'key'}; t,ok,s,j,seen=loop([call(TAB('ctrl+c'),TAB('ctrl+a'),TAB('ctrl+s')),fin()],s); ck('keys that show nothing are fine',len(acts(s))==3 and 'normal for this' in body(seen[1][0][-1]))
+    s=Fake(NOTE); s.still={'click'}; t,ok,s,j,seen=loop([call(C(2),{'action':'type','text':'x'}),fin()],s); ck('a click into a field may show nothing',[a[0] for a in acts(s)]==['click','type'],s.did)
+    s=Fake(NOTE); s.still={'scroll'}; t,ok,s,j,seen=loop([call({'action':'scroll','dy':3,'x':400,'y':300}),fin()],s); ck('the end of a list','may be the end' in body(seen[1][0][-1]))
+    s=Fake(NOTE); s.dark=True; t,ok,s,j,seen=loop([call(C(3),TAB()),fin()],s); ck('no picture: it says that it could not check',len(acts(s))==2 and 'could not be checked' in body(seen[1][0][-1]))
+def dialogs():
+    es=[E(0,'ListItem','file%d'%i,(100,100+i*12,300,110+i*12)) for i in range(200)]+[E(0,'Edit','File name',(100,3000,300,3020)),E(0,'Button','Save',(320,3000,380,3020)),E(0,'Button','Up',(100,50,120,60))]; o=uia.order(es); ck('a dialog with 200 files still shows its name field and buttons',len(o)==80 and {'File name','Save','Up'}<={e.name for e in o} and o[0].name=='Up' and [e.id for e in o]==list(range(11,91)) and o[-1].name=='Save',[e.name for e in o][-3:])
+    s=Fake(NOTE); DLG=Window(5,'Save as','notepad.exe','#32770',(150,150,800,600),22); s.items[5]=[E(1,'Edit','File name'),E(2,'Button','Save')]+[E(3+i,'Button','x%d'%i) for i in range(3)]; real=s.snapshot
+    def snap(w):
+        r=real(w)
+        if w.hwnd==2 and DLG not in s.w: s.w.insert(0,DLG)
+        return r
+    s.snapshot=snap; t,ok,s,j,seen=loop([fin()],s); ck('a dialog that opens while it looks: it looks at the dialog',body(seen[0][0][-1]).split(chr(10))[0].count('Save as')==1 and 'File name' in body(seen[0][0][-1]),body(seen[0][0][-1])[:200])
+def shields():
+    """Windows' own security screens."""
+    UAC=Window(8,'User Account Control','consent.exe','',(0,0,500,300),88); ADM=Window(9,'Disk tool','disk.exe','',(0,0,500,300),99,False,True)
+    ck('administrator windows are off limits',policy.blocked(ADM) and policy.shield(ADM) and policy.shield(UAC)=='a security window' and not policy.shield(NOTE) and not policy.shield(None))
+    agent.BARRIER=5
+    for name,put,away in (('a question about rights',lambda s:s.w.insert(0,UAC),lambda s:s.w.remove(UAC)),('an administrator window',lambda s:s.w.insert(0,ADM),lambda s:s.w.remove(ADM)),('the lock screen',lambda s:setattr(s,'lock','its lock screen or a permission prompt'),lambda s:setattr(s,'lock',''))):
+        s=Fake(NOTE); s.on=lambda a:(put(s),threading.Timer(.3,lambda:away(s)).start()) if len(acts(s))==1 else None; j=SJ(); t0=time.time(); t,ok,s,j,seen=loop([call(TAB(),TAB()),call(TAB(),plan='b'),fin()],s,j); b=body(seen[1][0][-1])
+        ck(name+': waits, looks again, and guesses nothing',ok and time.time()-t0>.7 and len(acts(s))==2 and 'nobody told you what the user chose' in b and any('Only you can handle that' in (c.get('paused') or '') for c in j.cards) and not j.asking,(s.did,b[:400]))
+    agent.BARRIER=.3; s=Fake(UAC,NOTE); t,ok,s,j,seen=loop([],s); ck('it stays: the task ends without touching anything',not ok and not seen and not s.did and 'security window' in t,t)
+    s=Fake(NOTE); s.lock='x'; agent.BARRIER=9; threading.Timer(.2,kill.trip).start()
+    try: loop([],s); ck('the stop key works while it waits',False)
+    except agent.Halted: ck('the stop key works while it waits',True)
+    agent.BARRIER=.3; ck('and right now Windows shows its normal screen',win.barrier()=='')
+def manual():
+    """Real mouse and keyboard: what is sent, without sending it."""
+    inputs.CHECK[0]=lambda:None; ev=lambda:[(i.u.key.vk,i.u.key.flags) for s in SENT for i in s if i.type==1]; mo=lambda:[i.u.mouse.flags for s in SENT for i in s if i.type==0]
+    SENT.clear(); inputs.click(10,10,'middle'); ck('middle button',mo()==[0xC001,32,64]); SENT.clear(); inputs.click(10,10,'left',3); ck('three clicks',mo()==[0xC001]+[2,4]*3); SENT.clear()
+    inputs.held(['ctrl','shift'],lambda:inputs.click(5,5)); ck('a click with ctrl and shift held',ev()==[(17,0),(16,0),(16,2),(17,2)] and mo()==[0xC001,2,4]); SENT.clear()
+    try: inputs.held(['shift'],lambda:1/0)
+    except ZeroDivisionError: ck('keys are let go of after an error',ev()==[(16,0),(16,2)])
+    SENT.clear(); t=time.time(); inputs.hold('w',.2); ck('holds a key',ev()==[(87,0),(87,2)] and .17<=time.time()-t<.6); SENT.clear()
+    ck('everything carries the mark',all((i.u.key.extra if i.type else i.u.mouse.extra)==inputs.MARK for f in (lambda:inputs.key('ctrl+l'),lambda:inputs.click(1,1),lambda:inputs.scroll(1,1,1,1),lambda:inputs.press_text('aé'),lambda:inputs.type_text('b')) for s in (f(),SENT)[1] for i in s)); SENT.clear()
+    real=inputs.cursor; inputs.cursor=lambda:(100,100); inputs.glide(500,400); n=len(mo()); ck('the mouse moves visibly, and arrives',2<n<=8 and inputs.LAST[0]==(500,400),n); inputs.cursor=real; SENT.clear()
+    n=[0]
+    def late():
+        n[0]+=1
+        if n[0]>6: raise agent.TakenOver('moved the mouse',True)
+    inputs.CHECK[0]=late
+    try: inputs.drag([(1,1),(100,100)]); ck('the user interrupts a drag',False)
+    except agent.TakenOver: ck('the user interrupts a drag: the button is let go',mo()[-1]==4 and mo().count(2)==1,mo())
+    SENT.clear(); n[0]=0
+    try: inputs.press_text('abcdefghijkl'); ck('typing by key stops at the next letter',False)
+    except agent.TakenOver: ck('typing by key stops at the next letter',len(SENT)==6,len(SENT))
+    SENT.clear(); inputs.CHECK[0]=lambda:None; keys=inputs._keys_for; inputs._keys_for=lambda c,l:{'a':[65],'A':[16,65],'\n':[13]}.get(c); inputs.press_text('aA\né'); inputs._keys_for=keys; ck('real keys where there are some',ev()[:8]==[(65,0),(65,2),(16,0),(65,0),(65,2),(16,2),(13,0),(13,2)] and ev()[8:]==[(0,4),(0,6)],ev()); SENT.clear()
+    # pasting, with a stand-in for the clipboard
+    C1=inputs.clip; box={'v':'what the user copied','seq':1,'log':[]}
+    class Clip:
+        save=staticmethod(lambda:box['v'] if box['v'] is not None else None); restore=staticmethod(lambda v,o:box.update(v=v) or box['log'].append('back'))
+        @staticmethod
+        def put(t): box.update(v=t,seq=box['seq']+1); box['log'].append('put'); return box['seq']
+    inputs.clip=Clip
+    try:
+        ck('pastes and puts the clipboard back',inputs.paste('new text',lambda:True) is True and box['v']=='what the user copied' and ev()==[(17,0),(86,0),(86,2),(17,2)],(box,ev())); SENT.clear(); ck('says so when it did not arrive',inputs.paste('x',lambda:False) is False and box['v']=='what the user copied'); SENT.clear()
+        inputs.CHECK[0]=lambda:(_ for _ in ()).throw(policy.WrongWindow('x'))
+        try: inputs.paste('x')
+        except policy.WrongWindow: ck('another window: nothing pasted, nothing lost',not SENT and box['v']=='what the user copied')
+        inputs.CHECK[0]=lambda:None; box['v']=None; ck('a clipboard that cannot be saved is not touched',inputs.paste('x') is False and not SENT and box['log'][-1]=='back')
+        from screenctl import real; R=real.Screen.__new__(real.Screen); did=[]; o=(inputs.press_text,inputs.paste,real.uia.content); inputs.press_text=lambda t:did.append(('keys',t)); inputs.paste=lambda t,a=None:did.append(('paste',t)) or True; real.uia.content=lambda:''
+        R.type_text('short'); R.type_text('a longer text that is quicker to paste\n'); R.type_text('a longer text for a game that reads keys',None,True); R.type_text('name\tstreet\ttown and a lot more text'); inputs.paste=lambda t,a=None:False; R.type_text('x'*50)
+        inputs.press_text,inputs.paste,real.uia.content=o; ck('short by key, long by paste, Enter as a key, tabs as keys, and by key if pasting fails',[d[0] for d in did]==['keys','paste','keys','keys','keys','keys'] and did[1][1].endswith('paste') and did[2][1]=='\n' and did[5][1]=='x'*50,did)
+    finally: inputs.clip=C1; inputs.CHECK[0]=None; SENT.clear()
+    # the new actions
+    es=[E(1,'Button','Save')]; P=lambda **k:policy.parse(k,es)
+    def bad(**k):
+        try: P(**k); return False
+        except ValueError: return True
+    ck('new actions',P(action='click',element=1,name='Save',keys='ctrl').mods()==['ctrl'] and P(action='key',keys='down',repeat=5).repeat==5 and P(action='key',keys='down',repeat=5000).repeat==100 and P(action='hold_key',keys='w',ms=900).ms==900 and P(action='move',x=1,y=1).words().startswith('Move'))
+    ck('broken ones',bad(action='click',x=1,y=1,keys='win') and bad(action='click',x=1,y=1,keys='a') and bad(action='key',keys='alt+f4',repeat=3) and bad(action='move') and bad(action='hold_key') and bad(action='open_url'))
+    u=lambda t:policy.address(t)
+    def no(t):
+        try: u(t); return False
+        except ValueError: return True
+    ck('web addresses',u('https://example.com/a?b=1')=='https://example.com/a?b=1' and u('abc.de')=='https://abc.de' and u(' http://93.184.215.14/x ')=='http://93.184.215.14/x'); ck('and what is none',all(map(no,('file:///C:/x.exe','C:\\Windows\\cmd.exe','javascript:alert(1)','ms-settings:','https://a b.com','https://localhost:8791/','http://127.0.0.1:8791/','http://127.1/','http://2130706433/','http://0x7f.1/','http://[::1]/','http://192.168.1.1/','http://printer/','http://nas.local/','https://me:pw@example.com/','shell:startup','','calc.exe" & x'))),[t for t in ('http://127.1/','http://0x7f.1/') if not no(t)])
+    D=lambda a,**k:policy.check(P(**a),policy.Context('control',k.pop('ask','risky'),NOTE,**k)); ck('opening a page',D(dict(action='open_url',text='https://example.com')).kind=='allow' and D(dict(action='open_url',text='https://example.com'),ask='every').kind=='ask' and D(dict(action='open_url',text='https://example.com/?k=nvapi-'+'x'*30)).kind=='refuse' and policy.check(P(action='open_url',text='https://example.com'),policy.Context('look','risky',NOTE)).kind=='refuse')
+    ck('holding a key has the same rules',D(dict(action='hold_key',keys='win+r')).kind=='refuse' and D(dict(action='hold_key',keys='alt+f4')).kind=='ask' and D(dict(action='hold_key',keys='w')).kind=='allow')
+    t,ok,s,j,seen=loop([call({'action':'click','element':3,'name':'Save','keys':'ctrl'},plan='a'),call({'action':'key','keys':'down','repeat':3},plan='b'),call({'action':'hold_key','keys':'w','ms':300},plan='c'),call({'action':'middle_click','element':3,'name':'Save'},{'action':'triple_click','element':3,'name':'Save'},plan='d'),call({'action':'type','text':'abc','by_key':True},plan='e'),fin()]); ck('they reach the mouse and keyboard',acts(s)==[('down','ctrl'),('click',420,135,'left',1),('up','ctrl')]+[('key','down')]*3+[('hold','w',.3),('click',420,135,'middle',1),('click',420,135,'left',3),('type','abc','by key')],acts(s))
+    t,ok,s,j,seen=loop([call({'action':'open_url','text':'https://example.com'},TAB()),call(TAB(),plan='b'),fin()],Fake(NOTE)); ck('a page is opened directly, and it goes on there',acts(s)[0]==('url','https://example.com') and len(acts(s))==2 and 'Garden Shop' in body(seen[1][0][-1])[:80],s.did)
+    s=Fake(NOTE); s.inv=s.setok=False; t,ok,s,j,seen=loop([call(T(2,'Hi')),call(C(3)),fin()],s); ck('with the real mouse: click, select, type, click',acts(s)==[('click',330,135,'left',1),('key','ctrl+a'),('type','Hi'),('click',420,135,'left',1)],s.did)
+def folded():
+    """The whole app: messages, stop and pause from the page and by voice, while the screen agent works."""
+    import io; turns=[]; SEEN=[]; old=fake.F.do_POST
+    def post(h):
+        raw=h.rfile.read(int(h.headers['Content-Length'])); b=json.loads(raw)
+        if h.path!='/v1/chat/completions' or not b['messages'][0]['content'].startswith('You control a Windows PC'): h.rfile=io.BytesIO(raw); return old(h)
+        SEEN.append(b); t=turns.pop(0) if turns else ('done',{'result':'script over','ok':False}); t=t() if callable(t) else t; h.send_response(200); h.end_headers(); w=lambda d:h.wfile.write(b'data: '+json.dumps(d).encode()+b'\n\n')
+        try: w({'choices':[{'delta':{'tool_calls':[{'index':0,'function':{'name':t[0],'arguments':json.dumps(t[1])}}]},'finish_reason':'tool_calls'}]}); h.wfile.write(b'data: [DONE]\n\n')
+        except OSError: pass
+    fake.F.do_POST=post; use=('use_computer',{'goal':'write a note'}); X=lambda *a:('computer_actions',{'plan':'I will','actions':list(a)}); SC.SETTINGS.update(SC.DEFAULTS); SC.SETTINGS.update(mode='control'); stable.wait=lambda *a,**k:True
+    def slow(t): return lambda:(time.sleep(.6),t)[1]
+    def begin(text,*ts): turns[:]=ts; SEEN.clear(); SC.SCREEN[0]=Fake(); B['v']=[[use]]; j=start(text); until(lambda:SEEN); return j
+    card=lambda j:[x for x in j.steps.values() if x['role']=='screen'][0]; ev=lambda j,k:[json.loads(e) for e in j.events if json.loads(e)['t']==k]
+    ck('nothing runs: the page is told',not M.tell_screen('x'));
+    for bad in ({},{'text':''},{'text':5},{'text':'x'*20001},{'text':'hello'}):
+        try: M.api_screen_say(bad); ck('refused',False)
+        except ValueError: pass
+    ck('bad messages are refused',True)
+    j=begin('write the note',slow(X(C(3))),('done',{'result':'In French now','ok':True})); r=M.api_screen_say({'text':'in French please'}); j.thread.join(10); ck('a typed message reaches the screen task',r=={'did':'told'} and card(j)['status']=='done' and any('in French please' in str(m['content']) for m in SEEN[1]['messages']) and not acts(SC.SCREEN[0]),(r,card(j))); ck('the page shows it',[e['text'] for e in ev(j,'said')]==['in French please']); ck('the brain hears of it','in French please' in back()[-1] and 'the newest counts' in back()[-1]); ck('it is saved in the chat',any('write the note' in m['text'] and '(Added while it worked) in French please' in m['text'] for m in data.rows("SELECT text FROM messages WHERE role='user'")))
+    j=begin('one more',slow(X(C(3)))); t=time.time(); r=M.api_screen_say({'text':'Stop.'}); until(lambda:card(j)['status']=='stopped'); took=time.time()-t; dark=SC.SCREEN[0].glow.where(); j.thread.join(10); ck('"stop" ends it at once: nothing pressed, no glow, and the brain still answers',r=={'did':'stopped'} and took<1 and dark is None and not acts(SC.SCREEN[0]) and until(lambda:SC.SCREEN[0].glow.did==['on','off']) and ev(j,'final')[0]['state']=='done' and 'Do not start it again' in back()[-1],(r,took,dark))
+    j=begin('again',slow(X(C(3))),('done',{'result':'ok','ok':True})); M.api_screen_say({'text':'pause'}); paused=until(lambda:'Press Resume' in card(j).get('paused','')); time.sleep(.3); still=j.thread.is_alive(); M.api_screen_resume({}); j.thread.join(10); ck('pause and Resume through the page',paused and still and card(j)['status']=='done' and card(j)['paused']=='')
+    try: M.api_screen_resume({}); ck('nothing to resume',False)
+    except ValueError: ck('nothing to resume',True)
+    # by voice: the turn of the session, without sound
+    from voice import session as T, spoken as W; T.SETTINGS.update({**T.DEFAULTS,'on':True}); v=T.Session(M.VoiceApp,'k',T.SETTINGS); said=[]; v.say=lambda t,job=None:said.append(t)
+    j=begin('by voice',slow(X(C(3))),('done',{'result':'fine','ok':True})); v._turn('make it blue',False,''); j.thread.join(10); ck('spoken words go into the running task',said[-1] in W.TOLD and not v.later and any('make it blue' in str(m['content']) for m in SEEN[1]['messages']),said)
+    j=begin('voice stop',slow(X(C(3)))); v._turn('please stop the task',False,''); j.thread.join(10); ck('and a spoken stop ends it',said[-1]==W.STOPPED and card(j)['status']=='stopped' and not acts(SC.SCREEN[0]),said); v.end()
+    fake.F.do_POST=old; ck('nothing real was pressed',not SENT)
 for g in sys.argv[1:]: globals()[NAMES.get(g,g)]()
 ck('no real input was sent',not SENT)
 os._exit(0)

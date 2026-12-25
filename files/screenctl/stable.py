@@ -4,7 +4,7 @@ import time
 from .capture import differ
 
 
-def wait(thumb, quiet=0.35, timeout=4.0, poll=0.1, stopped=lambda: False):
+def wait(thumb, quiet=0.2, timeout=2.0, poll=0.05, stopped=lambda: False):
     """thumb() gives a small picture or None. True when it stayed the same for `quiet` seconds, False when time ran out."""
     end, last, since = time.monotonic() + timeout, None, time.monotonic()
     while time.monotonic() < end and not stopped():

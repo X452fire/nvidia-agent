@@ -3,7 +3,7 @@ import ctypes, itertools, time
 from ctypes import wintypes as W
 from dataclasses import dataclass, field
 
-from PIL import Image, ImageDraw, ImageGrab
+from PIL import Image, ImageDraw
 
 import attach
 from . import glow, win
@@ -14,6 +14,7 @@ for f in ('CreateCompatibleDC', 'CreateCompatibleBitmap', 'SelectObject'): getat
 gdi32.CreateCompatibleDC.argtypes, gdi32.CreateCompatibleBitmap.argtypes = [ctypes.c_void_p], [ctypes.c_void_p, ctypes.c_int, ctypes.c_int]
 gdi32.SelectObject.argtypes, gdi32.DeleteObject.argtypes, gdi32.DeleteDC.argtypes = [ctypes.c_void_p] * 2, [ctypes.c_void_p], [ctypes.c_void_p]
 gdi32.GetDIBits.argtypes = [ctypes.c_void_p, ctypes.c_void_p, W.UINT, W.UINT, ctypes.c_void_p, ctypes.c_void_p, W.UINT]
+gdi32.BitBlt.argtypes = [ctypes.c_void_p, *[ctypes.c_int] * 4, ctypes.c_void_p, ctypes.c_int, ctypes.c_int, W.DWORD]
 user32.GetDC.argtypes, user32.GetDC.restype, user32.ReleaseDC.argtypes = [W.HWND], ctypes.c_void_p, [W.HWND, ctypes.c_void_p]
 user32.PrintWindow.argtypes = [W.HWND, ctypes.c_void_p, W.UINT]
 COUNT = itertools.count(1)
@@ -37,26 +38,38 @@ class BitmapInfo(ctypes.Structure):
                 ('x', W.LONG), ('y', W.LONG), ('used', W.DWORD), ('important', W.DWORD), ('colours', W.DWORD * 3)]
 
 
-def printed(target):
-    """The window's own picture, also when other windows cover it. None when the program does not draw one."""
-    r = W.RECT()
-    user32.GetWindowRect(target.hwnd, ctypes.byref(r))
-    w, h = r.right - r.left, r.bottom - r.top
+def drawn(w, h, draw):
+    """A picture of this size that draw(to, screen) paints on. None when that fails."""
     if w < 1 or h < 1: return None
     screen = user32.GetDC(None)
     dc = gdi32.CreateCompatibleDC(screen)
     bitmap = gdi32.CreateCompatibleBitmap(screen, w, h)
     old = gdi32.SelectObject(dc, bitmap)
     try:
-        drawn = user32.PrintWindow(target.hwnd, dc, 2)
+        ok = draw(dc, screen)
         gdi32.SelectObject(dc, old)
         info, raw = BitmapInfo(40, w, -h, 1, 32), ctypes.create_string_buffer(w * h * 4)
-        if not drawn or not gdi32.GetDIBits(screen, bitmap, 0, h, raw, ctypes.byref(info), 0): return None
+        if not ok or not gdi32.GetDIBits(screen, bitmap, 0, h, raw, ctypes.byref(info), 0): return None
     finally:
         gdi32.DeleteObject(bitmap)
         gdi32.DeleteDC(dc)
         user32.ReleaseDC(None, screen)
-    im = Image.frombuffer('RGB', (w, h), raw.raw, 'raw', 'BGRX', 0, 1)
+    return Image.frombuffer('RGB', (w, h), raw.raw, 'raw', 'BGRX', 0, 1)
+
+
+def on_screen(box):
+    """What the screen shows there, on any screen. Copies only this part, so it is several times faster than a picture of everything."""
+    l, t, r, b = box
+    return drawn(r - l, b - t, lambda to, screen: gdi32.BitBlt(to, 0, 0, r - l, b - t, screen, l, t, 0x40CC0020))
+
+
+def printed(target):
+    """The window's own picture, also when other windows cover it. None when the program does not draw one."""
+    r = W.RECT()
+    user32.GetWindowRect(target.hwnd, ctypes.byref(r))
+    w, h = r.right - r.left, r.bottom - r.top
+    im = drawn(w, h, lambda to, screen: user32.PrintWindow(target.hwnd, to, 2))
+    if not im: return None
     part = own_scale(target.hwnd)
     if part < 1: im = im.crop((0, 0, round(w * part), round(h * part))).resize((w, h), Image.LANCZOS)  # it draws small and Windows enlarges it
     l, t, rr, b = target.rect
@@ -82,8 +95,8 @@ def grab(target):
         left, top, width, height = (user32.GetSystemMetrics(i) for i in (76, 77, 78, 79))
         box = (max(left, min(p.rect[0] for p in parts)), max(top, min(p.rect[1] for p in parts)),
                min(left + width, max(p.rect[2] for p in parts)), min(top + height, max(p.rect[3] for p in parts)))
-        with glow.GLOW.clear(): im = ImageGrab.grab(box, all_screens=True).convert('RGB')
-        return Frame(cover(im, box, parts), box[:2])
+        with glow.GLOW.clear(): im = on_screen(box)
+        return Frame(cover(im, box, parts), box[:2]) if im else None
     im = printed(target)
     return Frame(im, target.rect[:2]) if im else None
 

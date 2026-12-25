@@ -13,13 +13,15 @@ LONGEST = 1200   # characters of one answer that are read aloud
 PIECE = 280      # characters in one request for speech
 ACKS = ("I'm on it.", 'Let me check.', 'One moment.', 'Let me see.', 'Working on it.')
 LATER = ("Got it. I'll do that next.", "Okay, I'll do that right after this.", "Sure, that's next.")
+TOLD = ("Okay, I'll work that in.", "Got it, I'm changing that.")  # new words for a screen task that is running
+PAUSED, RESUMED = 'Paused. Say continue when I should go on.', 'Okay, going on.'
 OK_ON_SCREEN = 'I need your okay on the screen for this.'
 FAILED = "That didn't work. The details are on the screen."
 STOPPED = "Okay, I stopped."
 NOTHING_YET = "I haven't said anything yet."
 REST = 'The rest is on the screen.'
 BYE = 'Bye for now.'
-FIXED = {*ACKS, *LATER, OK_ON_SCREEN, FAILED, STOPPED, NOTHING_YET, BYE}
+FIXED = {*ACKS, *LATER, *TOLD, PAUSED, RESUMED, OK_ON_SCREEN, FAILED, STOPPED, NOTHING_YET, BYE}
 
 _norm = lambda t: re.sub(r"[^a-z0-9' ]+", ' ', t.lower().replace('\u2019', "'")).split()
 _FILL = {'please', 'okay', 'ok', 'now', 'thanks', 'thank', 'you', 'so', 'well', 'oh', 'alright', 'all', 'right', 'just', 'hey', 'much', 'very', 'then', 'for', 'today'}

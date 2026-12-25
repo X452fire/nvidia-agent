@@ -1,8 +1,8 @@
 """The loop: look, decide, check, act, wait until the screen is calm, look again."""
-import json, logging, threading, time
+import contextlib, json, logging, re, threading, time
 
 import attach, files
-from . import audit, capture, inputs, kill, marks, policy, scale, stable
+from . import audit, capture, effect, inputs, kill, marks, policy, scale, stable
 from .guard import LoopGuard
 from .policy import Context, ScreenPlan, WrongWindow
 from .prompts import describe, system
@@ -10,7 +10,18 @@ from .win import Window
 
 log = logging.getLogger('room')
 BATCH, KEEP_PICTURES, MOST_PICTURES = 6, 2, 4
-FAR, CALM, GIVE_UP = 40, 5, 120  # pixels the user must move the mouse to take over; seconds of rest before going on; seconds until the task ends
+FAR, CALM, GIVE_UP = 40, 3, 1800  # pixels the user must move the mouse to take over; seconds of rest before going on; seconds until a paused task ends
+WRITING, BARRIER = 3, 300        # seconds after the last key in this app's page; seconds to wait for a security window of Windows
+NEWS = '[New message from the user while you were working]'
+DONE = ('Done', 'Pressed', 'Typed', 'Opened')
+FIELDS = ('Edit', 'Document', 'ComboBox')
+IN_WAY = 'Not done: another window is in the way.'
+CURRENT, MAIL = [None], threading.Lock()  # the task that is running, for messages to it
+_POLITE = r"(?:(?:please|ok|okay|now|hey|just|can you|could you)[ ,]*)*"
+_REST = r"(?: (?:it|that|this|the|screen|task|control|controlling|clicking|typing|working|everything|mouse|right|now|please|for|a|moment|minute|second|there))*"
+STOP = re.compile(_POLITE + r"(?:stop|cancel|abort|quit|halt)" + _REST + r"[ .!]*", re.I)
+PAUSE = re.compile(_POLITE + r"(?:pause|wait|hold on|hang on)" + _REST + r"[ .!]*", re.I)
+RESUME = re.compile(_POLITE + r"(?:resume|continue|go on|carry on|keep going)" + _REST + r"[ .!]*", re.I)
 LIVE = {'shot': '', 'running': False}  # what the page shows while a task runs
 
 
@@ -18,8 +29,40 @@ class Halted(Exception): """The user or the emergency stop ended the task."""
 class Blind(Exception): """No model could look at the picture. The task goes on with the list of items."""
 
 
+class TakenOver(Exception):
+    """The user did something that goes first. begun: in the middle of an action."""
+    def __init__(self, what, begun=False): self.what, self.begun = what, begun
+
+
 class Finish(Exception):
     def __init__(self, text, ok=False): self.text, self.ok = text, ok
+
+
+def tell(text):
+    """A message of the user for the running task: 'stop', 'paused', 'resumed' or 'told', or '' when no task is running. Stopping is left to the caller."""
+    with MAIL:
+        t = CURRENT[0]
+        if not t: return ''
+        text = ' '.join(text.split()) if len(text) < 200 else text.strip()
+        if STOP.fullmatch(text): return 'stop'
+        if PAUSE.fullmatch(text):
+            t.held = True
+            return 'paused'
+        if RESUME.fullmatch(text):
+            t.held = False
+            t.go.set()
+            return 'resumed'
+        t.job.said.append(text)
+        t.mail.append(text)
+        return 'told'
+
+
+def resume():
+    t = CURRENT[0]
+    if not t or not t.paused: return False
+    t.held = False
+    t.go.set()
+    return True
 
 
 def auto():
@@ -39,6 +82,8 @@ class Task:
         self.target, self.pinned, self.frame, self.part = None, False, None, 1
         self.items, self.others, self.zoomed, self.results, self.plan, self.short = [], [], None, [], '', ''
         self.blind, self.denied, self.trusted, self.silent = False, 0, set(), False
+        self.mail, self.held, self.go, self.paused = [], False, threading.Event(), False  # unread messages; the user asked for a pause; Resume; resting now
+        self.seen, self.before, self.effects = 0, None, effect.NoEffect()  # until when the user's input is known; the window before the action
         self.black, self.front_then = 0, 0  # black pictures in a row; the window that was in front when the batch began
         self.messages = [{'role': 'system', 'content': system(self.opt['mode'], auto())}, {'role': 'user', 'content': 'Task: ' + goal}]
 
@@ -49,25 +94,92 @@ class Task:
         if now['mode'] == 'off': raise Finish('Screen control was switched off in Settings.')
         if self.opt['mode'] == 'control' and now['mode'] != 'control': raise Finish('Control was switched off in Settings.')
 
-    def taken_over(self):
-        """The user moved the mouse: wait until they are done. True when there was such a break."""
-        last = inputs.LAST[0]
-        if not last: return False
-        x, y = self.screen.cursor()
-        if abs(x - last[0]) <= FAR and abs(y - last[1]) <= FAR: return False
-        audit.write(self.job.id, self.calls, 'paused')
-        self.note('Paused because you moved the mouse. It goes on when the mouse has been still for %d seconds.' % CALM)
-        self.job.asking, begun, still, spot = True, time.monotonic(), time.monotonic(), (x, y)
-        try:
-            while time.monotonic() - still < CALM:
+    def touched(self):
+        """What the user did with the mouse or keyboard since the last look, such as 'moved the mouse', or ''."""
+        hands, last = self.screen.hands, inputs.LAST[0]
+        if hands.works: return hands.what if hands.at > self.seen else ''
+        if not last: return ''
+        x, y = self.screen.cursor()  # without Windows' help only the cursor tells
+        return 'moved the mouse' if abs(x - last[0]) > FAR or abs(y - last[1]) > FAR else ''
+
+    def broke_in(self):
+        """What the user did that goes before the next action, or ''."""
+        return self.touched() or ('asked for a pause' if self.held else 'sent a new message' if self.mail else '')
+
+    def checked(self):
+        """Asked before every key, click and movement, also in the middle of an action."""
+        if self.job.cancel.is_set() or kill.tripped(): raise Halted()
+        what = self.touched()
+        if what: raise TakenOver(what, True)
+        policy.assert_foreground_ok()
+
+    @contextlib.contextmanager
+    def resting(self, text):
+        """Nothing is done for a while. The time does not count, and the glow is off."""
+        self.note(text)
+        self.job.step(self.sid, paused=text)
+        self.job.asking = self.paused = True
+        try: yield
+        finally:
+            self.job.asking = self.paused = False
+            self.job.step(self.sid, paused='')
+            self.seen, inputs.LAST[0] = time.monotonic(), None
+
+    def pause(self, what):
+        """The user has the mouse. Goes on when they have stopped, press Resume or write something; after a pause they asked for only the last two."""
+        audit.write(self.job.id, self.calls, 'paused', why=what)
+        unread, begun = len(self.mail), time.monotonic()
+        still, spot = begun, self.screen.cursor()
+        with self.resting('Paused because you %s. %s' % (what, 'Press Resume or write to me to go on.' if self.held else 'It goes on %d seconds after you stop, or when you press Resume.' % CALM)):
+            while not self.go.is_set() and len(self.mail) == unread:
                 self.alive()
-                if time.monotonic() - begun > GIVE_UP: raise Finish('Stopped, because the user took over the mouse.')
-                now = self.screen.cursor()
-                if now != spot: spot, still = now, time.monotonic()
-                time.sleep(0.1)
-        finally: self.job.asking = False
-        inputs.LAST[0] = None
-        return True
+                now, at = time.monotonic(), self.screen.cursor()
+                if now - begun > GIVE_UP: raise Finish('Stopped, because it was paused for %d minutes.' % (GIVE_UP // 60))
+                if at != spot: spot, still = at, now
+                if not self.held and now - max(still, self.screen.hands.any, self.screen.hands.at) >= CALM: break
+                time.sleep(0.05)
+        self.held = False
+        self.go.clear()
+        audit.write(self.job.id, self.calls, 'resumed')
+        self.results.append('Then the user %s, and there was a pause. The screen may be different now.' % what)
+
+    def let_write(self):
+        """The user is typing in the page of this app, such as a new message. Another window now would take the keyboard away from them."""
+        def writing():
+            front = self.screen.front()
+            return front and policy.own(front) and time.monotonic() - self.screen.hands.typed < WRITING and not self.mail
+        if not writing(): return
+        with self.resting('Waiting while you write'):
+            while writing():
+                self.alive()
+                time.sleep(0.05)
+        self.note()
+
+    def wait_normal(self, what):
+        """Windows shows something that only the user may answer. Nothing is done until it is gone."""
+        audit.write(self.job.id, self.calls, 'security', why=what)
+        begun, since = time.monotonic(), None
+        with self.resting('Windows is showing %s. Only you can handle that. It goes on when it is gone.' % what):
+            while since is None or time.monotonic() - since < 0.5:
+                self.alive()
+                now = time.monotonic()
+                if self.shield(): since = None
+                elif since is None: since = now
+                if since is None and now - begun > BARRIER: raise Finish('Stopped, because a Windows security window is still showing: %s. The user has to handle that, and can then ask again.' % what)
+                time.sleep(0.05)
+        audit.write(self.job.id, self.calls, 'resumed')
+        self.results.append('Windows showed %s for a while. It is gone now, but nobody told you what the user chose there: the screen has to show it.' % what)
+
+    def shield(self):
+        locked = self.screen.locked()
+        return (locked if isinstance(locked, str) else 'a security window') if locked else policy.shield(self.screen.front())
+
+    def news(self):
+        """Hands new messages of the user to the model."""
+        with MAIL: new, self.mail[:] = list(self.mail), []
+        for text in new:
+            audit.write(self.job.id, self.calls, 'message', words=text)
+            self.messages.append({'role': 'user', 'content': NEWS + '\n' + text})
 
     def note(self, text=''):
         count = 'Step %d of %d' % (self.calls, self.steps)
@@ -78,9 +190,11 @@ class Task:
 
     def pick(self):
         """The window to work in: the one in front, unless that is off limits (such as this app). Then the one before it."""
+        what = self.shield()
+        if what: self.wait_normal(what)
         front = self.screen.front()
-        if policy.secure(front, self.screen.locked()):
-            raise Finish('A Windows security window or a sign-in is showing%s. The user has to handle that, and can then ask again.' % (': "%s"' % front.title[:100] if front and front.title else ''))
+        if policy.secure(front):
+            raise Finish('A sign-in is showing%s. The user has to handle that, and can then ask again.' % (': "%s"' % front.title[:100] if front and front.title else ''))
         now = self.target and self.screen.refresh(self.target)
         if self.pinned and now and not now.small: return now
         self.pinned = False
@@ -90,7 +204,14 @@ class Task:
 
     def look(self):
         """One look at the screen: the message for the model."""
-        new = self.pick()
+        for again in range(3):
+            new = self.pick()
+            seen = self.see(new)
+            after = self.pick()
+            if (after and after.hwnd) == (new and new.hwnd): break  # otherwise a window, such as a dialog, came up meanwhile
+        return seen
+
+    def see(self, new):
         fresh = not self.target or not new or new.hwnd != self.target.hwnd
         self.target = new
         self.others = list(enumerate([w for w in self.screen.windows() if not (new and w.hwnd == new.hwnd) and w.title and not self.off_limits(w)][:15], 1))
@@ -178,7 +299,7 @@ class Task:
         return frame.img.crop((x - 40, y - 25, x + 40, y + 25)).convert('L').resize((40, 25)).tobytes()
 
     def place(self, a):
-        if a.target: return (a.target.rect[0] + a.target.rect[2]) // 2, (a.target.rect[1] + a.target.rect[3]) // 2
+        if a.target: return self.screen.point(a.target)
         if a.x is None: return tuple((self.target.rect[i] + self.target.rect[i + 2]) // 2 for i in (0, 1))
         return scale.to_screen(a.x, a.y, self.frame, self.part)
 
@@ -193,44 +314,100 @@ class Task:
         w, h = round(self.frame.w * self.part), round(self.frame.h * self.part)
         return '' if all(0 <= x < w and 0 <= y < h for x, y in points) else 'that is outside the picture (%dx%d)' % (w, h)
 
+    def grey(self):
+        """The window as it is now, to see what an action changes. None when there is no usable picture."""
+        f = self.screen.grab(self.target)
+        return (effect.grey(f), f.origin) if f and not capture.empty(f.img) else None
+
     def do(self, a):
-        """The action itself. The text says what happened."""
+        """The action itself. The text says what happened. The mouse goes to its place first, so that lighting up under it is not taken for an effect."""
         s, stopped = self.screen, lambda: self.job.cancel.is_set() or kill.tripped()
-        if a.type == 'key': s.key(a.keys)
+        if a.type in policy.KEYED or a.type == 'type': self.before = self.grey()
+        if a.type == 'key':
+            for i in range(a.repeat):
+                if i: time.sleep(0.03)
+                s.key(a.keys)
+        elif a.type == 'hold_key': s.hold(a.keys, min(10, max(0.1, (a.ms or 500) / 1000)))
         elif a.type == 'drag':
             path = [scale.to_screen(x, y, self.frame, self.part) for x, y in a.path]
-            if not all(self.reaches(*p) for p in path): return 'Not done: another window is in the way.'
+            if not all(self.reaches(*p) for p in path): return IN_WAY
+            self.before = self.grey()
             s.drag(path)
-        elif a.type == 'scroll':
-            spot = self.place(a)
-            if not self.reaches(*spot): return 'Not done: another window is in the way.'
-            s.scroll(*spot, max(-20, min(20, a.dx)), max(-20, min(20, a.dy)))
-        elif a.type in policy.CLICKS:
-            if a.type == 'element_click' and a.target.role in ('Button', 'SplitButton', 'MenuItem', 'Hyperlink') and s.invoke(a.target): return 'Pressed.'
-            spot = self.place(a)
-            if not self.reaches(*spot): return 'Not done: another window is in the way.'
-            s.click(*spot, 'right' if a.type == 'right_click' else 'left', 2 if a.type == 'double_click' else 1)
+        elif a.type == 'type': return self.write(a, stopped)
         else:
+            spot = self.place(a)
+            if not self.reaches(*spot): return IN_WAY
             if a.type == 'element_type':
+                self.before = self.grey()
                 if s.set_text(a.target, a.text): return 'Typed.'
-                spot = self.place(a)
-                if not self.reaches(*spot): return 'Not done: another window is in the way.'
+                s.move(*spot)
                 s.click(*spot)
-                time.sleep(0.1)
-            now = s.focused()  # checked again at the last moment: the keys go there
-            if not now: return 'Not done: it is not clear where the text would go. Click on the field first.'
-            if now.password: return 'Refused: passwords are never typed. The user has to do that.'
-            if a.type == 'element_type':
-                if a.target.role in ('Edit', 'ComboBox') and '\n' not in a.target.value and '\r' not in a.target.value: s.key('ctrl+a')
-                else: s.key('ctrl+end')  # longer texts are added to, never replaced
-            s.type_text(a.text, stopped)
+                time.sleep(0.08)
+                return self.write(a, stopped)
+            if a.type == 'move': self.before = self.grey()
+            s.move(*spot)
+            if a.type == 'move': return 'Done.'
+            self.before = self.grey()
+            if a.type == 'scroll': s.scroll(*spot, max(-20, min(20, a.dx)), max(-20, min(20, a.dy)))
+            else:
+                if a.type == 'element_click' and not a.keys and a.target.role in ('Button', 'SplitButton', 'MenuItem', 'Hyperlink') and s.invoke(a.target): return 'Pressed.'
+                button = {'right_click': 'right', 'middle_click': 'middle'}.get(a.type, 'left')
+                press = lambda: s.click(*spot, button, {'double_click': 2, 'triple_click': 3}.get(a.type, 1))
+                if a.keys: s.held(a.mods(), press)
+                else: press()
         return 'Done.'
+
+    def write(self, a, stopped):
+        s = self.screen
+        now = s.focused()  # checked again at the last moment: the keys go there
+        if not now: return 'Not done: it is not clear where the text would go. Click on the field first.'
+        if now.password: return 'Refused: passwords are never typed. The user has to do that.'
+        if a.type == 'element_type':
+            if a.target.role in ('Edit', 'ComboBox') and '\n' not in a.target.value and '\r' not in a.target.value: s.key('ctrl+a')
+            else: s.key('ctrl+end')  # longer texts are added to, never replaced
+        s.type_text(a.text, stopped, a.by_key)
+        return 'Done.'
+
+    def effect(self, a):
+        """Compares the window with how it was before the action: (in words, whether to go on)."""
+        window, what, before = self.target.hwnd, a.words()[:120], self.before
+        if not before: return ' It could not be checked whether that did anything.', True
+        near = None
+        if a.type in policy.CLICKS:
+            x, y = self.place(a) if not a.target else (0, 0)
+            r, (ox, oy) = a.target.rect if a.target else (x - 30, y - 30, x + 30, y + 30), before[1]
+            near = r[0] - ox - 4, r[1] - oy - 4, r[2] - ox + 4, r[3] - oy + 4
+        end, seen = time.monotonic() + (effect.CLICK if a.type in policy.CLICKS else effect.KEY), False
+        while not self.job.cancel.is_set() and not kill.tripped():
+            front, now = self.screen.front(), self.grey()
+            if not front or front.hwnd != window or not now: seen = True
+            else: seen = now[1] != before[1] or effect.differs(before[0], now[0])
+            if seen and (not near or not now or effect.outside(before[0], now[0], near)) or time.monotonic() >= end: break
+            time.sleep(0.04)
+        if seen:
+            if a.type != 'move': self.effects.worked(window)
+            return ' The screen changed.', True
+        if a.type == 'move' or a.type in policy.KEYED and a.keys in effect.QUIET_KEYS or a.type in policy.CLICKS and self.in_field(a): return ' Nothing to see changed, which is normal for this.', True
+        self.effects.nothing(window, what, chain=a.type != 'scroll')
+        self.log(a, 'no effect', times=self.effects.times(window, what))
+        if a.type == 'scroll': return ' Nothing moved: this may be the end.', False
+        tried = self.effects.tried(window)
+        if tried: raise Finish('Stopped, because nothing worked in the window "%s". Tried without any effect: %s.' % (self.target.title[:100], tried))
+        return ' Nothing on the screen changed.' + (' Do not do this a third time: use a different method.' if self.effects.refused(window, what) else ''), False
+
+    def in_field(self, a):
+        """A click into a text field often changes nothing but the text cursor."""
+        if a.target: return a.target.role in FIELDS
+        now = self.screen.focused()
+        x, y = self.place(a)
+        return bool(now and now.role in FIELDS and now.rect[0] <= x < now.rect[2] and now.rect[1] <= y < now.rect[3])
 
     def act(self, a, first):
         """Checks and does one action: (what happened, whether the batch may go on)."""
         self.alive()
         if a.type == 'wait':
-            self.job.cancel.wait(min(5, max(0.1, a.ms / 1000)))
+            end = time.monotonic() + min(5, max(0.1, a.ms / 1000))
+            while time.monotonic() < end and not self.broke_in() and not self.job.cancel.wait(min(0.05, max(0.001, end - time.monotonic()))): pass
             return 'Waited.', True
         if a.type == 'zoom':
             wrong = self.on_picture([])
@@ -241,27 +418,32 @@ class Task:
             grow = min(4, capture.MODEL_SIDE / max(part.size))
             self.zoomed = part.resize((max(1, round(part.width * grow)), max(1, round(part.height * grow)))) if grow > 1 else part
             return 'The next look shows it larger.', False
-        if self.taken_over(): return 'Not done: the user moved the mouse in the meantime.', False
+        self.let_write()
+        what = self.broke_in()
+        if what: raise TakenOver(what)
+        what = self.shield()
+        if what: return 'Not done: Windows is showing %s.' % what, False
         sees = self.target and self.screen.front() and self.screen.front().hwnd == self.target.hwnd
         now = self.target and (self.screen.refresh(self.target) or None)
-        focus = self.screen.focused() if sees and a.type in ('type', 'key') else None
+        focus = self.screen.focused() if sees and a.type in ('type',) + policy.KEYED else None
         said = policy.check(a, Context(self.opt['mode'], self.setup()['ask'], now, self.opt['blocked'], frozenset(self.trusted), focus, auto()))
         self.log(a, 'refused' if said.kind == 'refuse' else 'check', decision=said.kind, why=said.why)
         if said.kind == 'refuse': return 'Refused: ' + said.why, False
-        if a.type in ('switch_window', 'open_app') and said.kind == 'allow': return self.go_to(a), False
-        if a.type not in ('switch_window', 'open_app'):
+        if a.type in policy.GOES and said.kind == 'allow': return self.go_to(a), False
+        if a.type not in policy.GOES:
+            if self.effects.refused(self.target.hwnd, a.words()[:120]): return 'Refused: this was done twice and nothing changed. Use a different method, such as a keyboard shortcut, a menu or another item.', False
             points = a.path or ([(a.x, a.y)] if a.x is not None and not a.target else [])
             if points:
                 wrong = self.on_picture(points)
                 if wrong: return 'Not done: %s.' % wrong, False
                 if not first: return 'Not done: look again before using x and y, because the screen may have changed.', False
-        run = (lambda: self.go_to(a)) if a.type == 'open_app' else (lambda: self.do(a))
-        still = (lambda: '') if a.type == 'open_app' else (lambda: self.changed(a))
+        run = (lambda: self.go_to(a)) if a.type in policy.GOES else (lambda: self.do(a))
+        still = (lambda: '') if a.type in policy.GOES else (lambda: self.changed(a))
         plan = ScreenPlan(a, now or start_menu(a), self.preview(a), said.soft, still, run)
         if said.kind == 'ask':
             self.job.step(self.sid, note='Waiting for your OK')
             ok = self.job.ask(self.sid, plan, said.why)
-            inputs.LAST[0] = None  # the click on Allow moved the mouse
+            self.seen, inputs.LAST[0] = time.monotonic(), None  # the click on Allow moved the mouse
             self.log(a, 'answer', allowed=ok, whole_app=plan.whole_app)
             self.note()
             if not ok:
@@ -271,27 +453,33 @@ class Task:
             if plan.whole_app and said.soft and now: self.trusted.add(now.process)
             self.alive()
             self.front_then = self.screen.front().hwnd if self.screen.front() else 0
-        text = plan.go()
-        self.log(a, 'done', result=text)
-        if not text.startswith(('Done', 'Pressed', 'Typed', 'Opened')): return text, False
-        time.sleep(0.05)
-        front = self.screen.front()
-        moved = not front or a.type != 'open_app' and front.hwnd != self.target.hwnd
-        return text, not moved and a.type != 'open_app'
+        self.before = None
+        text, more, go_on = plan.go(), '', False
+        if text.startswith(DONE) and a.type not in policy.GOES:
+            more, go_on = self.effect(a)
+            front = self.screen.front()
+            go_on = go_on and bool(front) and front.hwnd == self.target.hwnd
+        self.log(a, 'done', result=text + more)
+        return text + more, go_on
 
     def go_to(self, a):
-        """switch_window and open_app."""
-        if a.type == 'open_app':
-            before = {w.hwnd for w in self.screen.windows()}
-            text, end = self.screen.open_app(a.text), time.monotonic() + 8
+        """switch_window, open_app and open_url."""
+        if a.type != 'switch_window':
+            before, then = {w.hwnd: w.title for w in self.screen.windows()}, self.screen.front()
+            def shown(w):
+                if w.small or self.off_limits(w): return False
+                if a.type == 'open_url' and w.process in policy.BROWSERS and before.get(w.hwnd) != w.title: return True  # a new tab
+                return w.hwnd not in before or a.type == 'open_app' and w.hwnd == (self.screen.front() or w).hwnd != (then and then.hwnd)  # it was open already
+            text, end = self.screen.open_app(a.text) if a.type == 'open_app' else self.screen.open_url(a.text), time.monotonic() + 8
             while text.startswith('Opened') and time.monotonic() < end:
                 self.alive()
-                new = [w for w in self.screen.windows() if w.hwnd not in before and not w.small and not self.off_limits(w)]
+                if self.touched(): return text
+                new = [w for w in self.screen.windows() if shown(w)]
                 if new:
                     self.target, self.pinned = new[0], self.opt['mode'] == 'look'
                     self.screen.activate(new[0])
                     break
-                time.sleep(0.2)
+                time.sleep(0.1)
             return text
         w = dict(self.others).get(a.window)
         now = w and self.screen.refresh(w)
@@ -306,7 +494,7 @@ class Task:
         return 'Done.'
 
     def preview(self, a):
-        if not self.frame or a.type == 'open_app': return ''
+        if not self.frame or a.type in policy.GOES: return ''
         rect = a.target.rect if a.target else None
         if not rect and a.x is not None:
             x, y = self.place(a)
@@ -326,15 +514,19 @@ class Task:
         for i, raw in enumerate(given[:BATCH]):
             try:
                 a = policy.parse(raw, self.items)
-                if not self.target and a.type not in ('switch_window', 'open_app', 'wait'): raise ValueError('no window is open to work in')
-                if a.type not in ('switch_window', 'open_app'): policy.EXPECTED[0] = self.target
+                if not self.target and a.type not in policy.GOES + ('wait',): raise ValueError('no window is open to work in')
+                if a.type not in policy.GOES: policy.EXPECTED[0] = self.target
                 said, go_on = self.act(a, first)
-                if a.target: a.x, a.y = self.place(a)  # for the loop guard
+                if a.target: a.x, a.y = (a.target.rect[0] + a.target.rect[2]) // 2, (a.target.rect[1] + a.target.rect[3]) // 2  # for the loop guard
                 done.append(a)
                 first = first and a.type == 'wait'
                 self.results.append('%s: %s' % (a.words()[:160], said))
             except ValueError as e:
                 self.results.append('Not done: %s.' % e)
+                go_on = False
+            except TakenOver as e:
+                self.results.append('Broken off in the middle, because the user %s.' % e.what if e.begun else 'Not done: the user %s in the meantime.' % e.what)
+                self.log(a, 'broken off' if e.begun else 'dropped', why=e.what)
                 go_on = False
             except WrongWindow as e:
                 self.results.append('Stopped in the middle: %s.' % e)
@@ -343,7 +535,7 @@ class Task:
                 self.results.append('Not done: %s.' % e)
                 go_on = False
             if not go_on:
-                if len(given[:BATCH]) > i + 1: self.results.append('The other actions were not done. Look at the screen again first.')
+                if len(given[:BATCH]) > i + 1: self.results.append('The other actions were not done. Look at the screen first, then do them only if they still make sense.')
                 break
         if len(given) > BATCH: self.results.append('Only the first %d actions count.' % BATCH)
         return done
@@ -353,7 +545,7 @@ class Task:
         def shot():
             f = self.screen.grab(self.target)
             return capture.thumb(f) if f else None
-        return stable.wait(shot, stopped=lambda: self.job.cancel.is_set() or kill.tripped())
+        return stable.wait(shot, stopped=lambda: self.job.cancel.is_set() or kill.tripped() or bool(self.broke_in()))
 
     def report(self, text, ok=False):
         """What the main brain gets. The last results help when the task ended early."""
@@ -365,7 +557,9 @@ class Task:
         try:
             while self.calls < self.steps:
                 self.alive()
-                self.taken_over()
+                what = self.touched() or ('asked for a pause' if self.held else '')
+                if what: self.pause(what)
+                self.news()
                 seen = self.look()
                 self.messages.append({'role': 'user', 'content': seen, 'short': self.short})
                 self.trim()
@@ -375,6 +569,11 @@ class Task:
                 self.tokens += reply.get('tokens') or 0
                 self.alive()
                 calls = reply['calls'][:BATCH]
+                what = self.broke_in()
+                if self.mail or calls and what and any(c['name'] == 'computer_actions' for c in calls):  # chosen before the user did that
+                    self.results = ['Not done: the user %s first. Look at the screen, then do it only if it still makes sense.' % what]
+                    self.answer(reply, calls) if calls else self.messages.append({'role': 'assistant', 'content': reply['text']})
+                    continue
                 if not calls:  # plain text instead of a tool call
                     if self.silent: return reply['text'], False
                     self.silent = True
@@ -386,13 +585,15 @@ class Task:
                 self.plan = next((files.redact(c['args']['plan'])[:300] for c in actions if c['args'].get('plan')), '')
                 self.note()
                 done = self.batch(actions)
-                if any(a.type not in ('zoom', 'wait') for a in done) and not self.settle() and not self.job.cancel.is_set(): self.results.append('The screen is still changing.')
+                if any(a.type not in ('zoom', 'wait') for a in done) and not self.broke_in() and not self.settle() and not self.job.cancel.is_set(): self.results.append('The screen is still changing.')
                 if end: self.results.append('done was not accepted yet: check the screen first.')
                 self.answer(reply, calls)
                 self.guard.record(self.plan, done, capture.thumb(self.frame) if self.frame else None)
                 verdict = self.guard.verdict()
                 if verdict == 'repeat': self.messages.append({'role': 'user', 'content': '[From the app: you are repeating yourself. Try another route, or call done with ok=false.]'})
-                if verdict == 'stuck': raise Finish('Stopped: no progress after repeated attempts.')
+                if verdict == 'stuck':
+                    tried = self.effects.failed(self.target.hwnd) if self.target else ''
+                    raise Finish('Stopped: no progress after repeated attempts.' + (' Tried without any effect: %s.' % tried if tried else ''))
             raise Finish('Stopped at the limit of %d steps, so it may be unfinished.' % self.steps)
         except Finish as e: return self.report(e.text, e.ok), e.ok
 
@@ -412,16 +613,19 @@ def start_menu(a):
 def run(job, sid, goal, decide, setup, screen):
     """One task from start to end. Input is only possible while it runs."""
     LIVE.update(shot='', running=True)
-    policy.IN_FRONT[0], inputs.CHECK[0], inputs.LAST[0] = screen.front, policy.assert_foreground_ok, None
+    policy.IN_FRONT[0], inputs.LAST[0] = screen.front, None
     over = threading.Event()
     kill.start_listener(job.stop, over.is_set)
     task = Task(job, sid, goal, decide, setup, screen)
+    inputs.CHECK[0] = task.checked
     audit.write(job.id, 0, 'start', goal=goal, mode=task.opt['mode'], ask='never (Auto mode)' if auto() else task.opt['ask'])
     def where():
         """For the glow: the window in work, or None as soon as the task is stopped, also while the loop still waits for something."""
-        if over.is_set() or job.cancel.is_set() or kill.tripped() or not setup()['glow']: return None
+        if over.is_set() or job.cancel.is_set() or kill.tripped() or task.paused or not setup()['glow']: return None
         return task.target.rect if task.target else ()
     try:
+        with MAIL: CURRENT[0] = task
+        if task.opt['mode'] == 'control': screen.hands.start()
         screen.glow.start(where)
         text, ok = task.run()
         audit.write(job.id, task.calls, 'end', result=text, ok=ok)
@@ -430,8 +634,10 @@ def run(job, sid, goal, decide, setup, screen):
         audit.write(job.id, task.calls, 'stopped')
         raise
     finally:
+        with MAIL: CURRENT[0] = None  # from here on no message is taken any more
         over.set()
         screen.glow.stop()
+        screen.hands.stop()
         inputs.CHECK[0] = policy.EXPECTED[0] = policy.IN_FRONT[0] = inputs.LAST[0] = None
         LIVE.update(shot='', running=False)
         if job.cancel.is_set(): job.step(sid, count='Step %d of %d' % (task.calls, task.steps))

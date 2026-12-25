@@ -315,6 +315,9 @@ class Session:
                 self.app.stop(job)
                 self.say(spoken.STOPPED)
         elif kind == 'again': self.say(self.last_reply or spoken.NOTHING_YET)
+        elif job and (did := self.app.tell(text)):  # a screen task is running: this belongs to it
+            self.turn_line += 1
+            self.say({'stopped': spoken.STOPPED, 'paused': spoken.PAUSED, 'resumed': spoken.RESUMED}.get(did) or spoken.TOLD[self.turn_line % len(spoken.TOLD)])
         elif job and job not in cut_jobs and (not job.voice or any(s.startswith('call') for s in list(job.steps))):
             self.later.append(text)  # tools are at work: that is never broken off halfway by more speech
             self.emit('later', text=text)

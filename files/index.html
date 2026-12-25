@@ -112,6 +112,7 @@
   #settings .ask { margin: 10px 0 0; }
   #control { display: flex; align-items: center; gap: 10px; padding: 8px 16px; background: #3A2320; color: var(--text); border-bottom: 1px solid var(--err); font-size: 13.5px; }
   #control span { flex: 1; } #control i { width: 9px; height: 9px; border-radius: 50%; background: var(--err); flex: none; }
+  #control.paused { background: #33301F; border-bottom-color: #C9A227; } #control.paused i { background: #C9A227; }
   button.red { background: #C2402A; border-color: transparent; color: #fff; } button.red:hover { background: #D14A33; }
   .card .shot { display: block; width: 100%; margin-top: 8px; border-radius: 6px; border: 0.5px solid var(--border-strong); }
   .card .red { margin-top: 8px; } .card .count { color: var(--text-2); font-size: 12.5px; font-variant-numeric: tabular-nums; }
@@ -251,7 +252,7 @@
   <button id="clearBtn" title="Forgets the whole conversation, older topics included, and saved results. The Second Brain stays.">Clear chat</button>
   <button id="setBtn">Settings</button>
 </header>
-<div id="control" role="alert" hidden><i></i><span></span><button class="red" type="button" id="controlStop">Stop</button></div>
+<div id="control" role="alert" hidden><i></i><span></span><button type="button" id="controlGo" hidden>Resume</button><button class="red" type="button" id="controlStop">Stop</button></div>
 <main>
   <div id="chat">
     <div id="scroll"><div id="msgs"><div id="empty"><b>Give the room a job</b><span id="hint">The main brain answers, and calls a coding or reasoning model when it needs one.</span></div></div></div>
@@ -704,12 +705,17 @@ function rate(used, limit) {
 /* Screen control: the banner, the live picture on its card, and Stop. */
 async function stopScreen() { try { await api('/api/screen/stop', {}); } catch (err) { say(err.message); } }
 $('controlStop').onclick = stopScreen;
+$('controlGo').onclick = async () => { try { await api('/api/screen/resume', {}); } catch (err) { say(err.message); } };
+const ASK_FOR = $('q').placeholder;
 const screenCard = r => r && !r.answered && [...r.cards.values()].find(c => c.data.screen && LIVE.includes(c.data.status));
 function screenBar(r) {
   const c = screenCard(r), doing = c && (c.data.screen === 'control' ? 'The AI is controlling the screen.' : 'The AI is looking at the screen.');
   $('control').hidden = !c;
-  if (c && !$('control').dataset.on) $('control').querySelector('span').textContent = doing + ' Press Ctrl+Alt+Pause or Ctrl+Alt+Esc to stop.';
-  $('control').dataset.on = c ? 1 : '';
+  const text = c ? c.data.paused || doing + ' Press Ctrl+Alt+Pause or Ctrl+Alt+Esc to stop.' : '', line = $('control').querySelector('span');
+  if (c && line.textContent !== text) line.textContent = text;
+  $('control').classList.toggle('paused', !!(c && c.data.paused)); $('controlGo').hidden = !(c && c.data.paused && c.data.paused.startsWith('Paused'));
+  if (!r.answered) $('send').hidden = !c;  // a running screen task takes new messages
+  $('q').placeholder = c ? 'Add something to the task, or write stop' : ASK_FOR;
 }
 setInterval(async () => {
   const c = screenCard(run);
@@ -771,6 +777,7 @@ function watch(id) {
     rate({ used, limit }) { rate(used, limit); },
     ask({ ask: a }) { const c = askCard(id, a), stick = nearEnd(); r.asks.set(a.id, c); r.bot.box.append(c); if (stick) toEnd(); else c.scrollIntoView({ block: 'nearest' }); },
     asked({ id: aid }) { const c = r.asks.get(aid); if (c) c.remove(); },
+    said({ text }) { const stick = nearEnd(); r.bot.box.before(el('div', 'user', text)); if (stick) toEnd(); },  // added while a screen task runs
     filelog({ entry }) { showLog([...entries.filter(e => e.id !== entry.id), entry]); },
     final({ text, state, cut, full }) {
       const stick = nearEnd(), partial = state === 'stopped' && r.text;
@@ -793,6 +800,14 @@ function watch(id) {
 $('form').onsubmit = async e => {
   e.preventDefault();
   const job = $('q').value.trim(), files = waiting.slice();
+  if (screenCard(run) && !$('send').disabled) {  // goes to the screen task that is running; the app shows it when it has arrived
+    if (files.length) return say('Files can be added when the screen task is finished.');
+    if (!job) return;
+    $('send').disabled = true; say('');
+    try { await api('/api/screen/say', { text: job }); $('q').value = ''; grow(); } catch (err) { say(err.message); }
+    $('send').disabled = false;
+    return;
+  }
   if ((!job && !files.length) || (run && !run.answered) || $('send').disabled) return;
   if (files.some(f => f.state === 'busy')) return say('An attached file is still being read. Try again in a moment.');
   if (files.some(f => f.state === 'bad')) return say('Remove the file that could not be read first.');

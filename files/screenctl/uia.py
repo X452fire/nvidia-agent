@@ -11,7 +11,7 @@ LIMIT, TEXTS, TEXT_CHARS, WAIT = 80, 60, 3000, 3
 FIRST = 11  # item numbers have two digits: models mixed up item 5 with the button "Five" of a calculator, and now that is refused instead of a wrong click
 KINDS = {50000: 'Button', 50002: 'CheckBox', 50003: 'ComboBox', 50004: 'Edit', 50005: 'Hyperlink', 50007: 'ListItem', 50011: 'MenuItem', 50013: 'RadioButton',
          50015: 'Slider', 50019: 'TabItem', 50024: 'TreeItem', 50030: 'Document', 50031: 'SplitButton', 50029: 'DataItem'}
-TEXT = 50020
+TEXT, ROWS = 50020, ('ListItem', 'TreeItem', 'DataItem')
 NAME, KIND, RECT, ENABLED, FOCUSED, PASSWORD, OFFSCREEN, VALUE, READONLY, SELECTED, TOGGLED = (
     30005, 30003, 30001, 30010, 30008, 30019, 30022, 30045, 30046, 30079, 30086)
 PATTERNS = {'invoke': 10000, 'value': 10002, 'text': 10014}
@@ -111,9 +111,13 @@ def _document(api, lib, items):
 
 
 def order(items, limit=LIMIT):
-    """Top to bottom, then left to right, numbered. Password fields always stay in, because the picture is blacked out there."""
-    items = sorted(items, key=lambda e: (e.rect[1] // 12, e.rect[0]))
-    items = items[:limit] + [e for e in items[limit:] if e.password]
+    """Top to bottom, then left to right, numbered. When there are too many, the rows of lists go first: a dialog with many files must still show
+    its name field and buttons. Password fields always stay in, because the picture is blacked out there."""
+    place = lambda e: (e.rect[1] // 12, e.rect[0])
+    items = sorted(items, key=place)
+    if len(items) > limit:
+        items.sort(key=lambda e: e.role in ROWS)
+        items = sorted(items[:limit], key=place) + [e for e in items[limit:] if e.password]
     for i, e in enumerate(items, FIRST): e.id = i
     return items
 
@@ -189,8 +193,35 @@ def focused():
     def look(api, lib):
         e = api.GetFocusedElement()
         r = e.CurrentBoundingRectangle
-        return Element(0, KINDS.get(e.CurrentControlType, 'Other'), ' '.join((e.CurrentName or '').split())[:80], (r.left, r.top, r.right, r.bottom), True, bool(e.CurrentIsPassword))
+        return Element(0, KINDS.get(e.CurrentControlType, 'Other'), ' '.join((e.CurrentName or '').split())[:80], (r.left, r.top, r.right, r.bottom), True, bool(e.CurrentIsPassword),
+                       '' if e.CurrentIsPassword else str(e.GetCurrentPropertyValue(VALUE) or '')[:2000])
     try: return WORK.run(look)
     except Exception as e:
         log.info('focus unknown: %r', e)
+        return None
+
+
+def point(el):
+    """Where to click on the element: the place that the program names, otherwise its middle."""
+    l, t, r, b = el.rect
+    def look(api, lib):
+        p, ok = el.raw.GetClickablePoint()
+        return (p.x, p.y) if ok else None
+    try: at = WORK.run(look, 1)
+    except Exception: at = None  # many programs do not name one
+    return at if at and l <= at[0] < r and t <= at[1] < b else ((l + r) // 2, (t + b) // 2)
+
+
+def content(most=200000):
+    """The text in the field that has the keyboard, to see whether something arrived. None when it cannot be read."""
+    def look(api, lib):
+        e = api.GetFocusedElement()
+        if e.CurrentIsPassword: return None
+        p = e.GetCurrentPattern(PATTERNS['text'])
+        if p: return p.QueryInterface(lib.IUIAutomationTextPattern).DocumentRange.GetText(most)
+        p = e.GetCurrentPattern(PATTERNS['value'])
+        return p.QueryInterface(lib.IUIAutomationValuePattern).CurrentValue if p else None
+    try: return WORK.run(look, 1)
+    except Exception as e:
+        log.info('content of the field unknown: %r', e)
         return None

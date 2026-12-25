@@ -253,6 +253,7 @@ class Job:
         self.web = web.Session()  # shared with its sub-agents
         self.children, self.no_agents = [], False  # its sub-agents; whether the user stopped them
         self.no_screen = []  # filled when the user stopped screen control
+        self.said = []  # what the user wrote or said to a running screen task
         self.voice, self.heard, self.closing, self.ids, self.saved = False, None, False, None, threading.Event()  # heard: what the user heard before they interrupted
 
     def emit(self, kind, **data):
@@ -710,7 +711,7 @@ Name the source right after each fact from the web as a Markdown link with its e
 WEB_HINT = '\n\n[From the app, not the user: today is %s, and you can search the web with web_search. Earlier replies that say you have no internet, or that name an older date, are out of date.]'
 SCREEN_HINT = {
     'look': "\n\n[From the app, not the user: use_computer lets you see the windows that are open on the user's screen, but not click or type. Call it if the message is about what is on the screen. Earlier replies that say you cannot see the screen are out of date.]",
-    'control': "\n\n[From the app, not the user: use_computer lets you see and operate the programs on the user's screen. Call it if the message asks for something there, once for one whole task. Say afterwards only what its result says was done. Earlier replies that say you cannot use the screen are out of date.]"}
+    'control': "\n\n[From the app, not the user: use_computer lets you see and operate the programs on the user's screen. Call it if the message asks for something there, once for one whole task. If a file or web tool can do it without the screen, use that. Say afterwards only what its result says was done. Earlier replies that say you cannot use the screen are out of date.]"}
 AGENTS_HINT = ('\n\n[From the app, not the user: sub-agents start only when you call spawn_agent in this reply, once for each. If the user gave a number, first divide the work into that many different parts, for example one item each, and make all the calls in this one reply. Earlier replies in this chat do not show the calls '
                'that were made for them, so do not copy how they look. Never write that sub-agents were started, are working or will report: your written reply ends your turn, and nothing runs after it.]')
 NOT_STARTED = ('[From the app, not the user: no sub-agent is running, because you did not call spawn_agent. If the user wants sub-agents, call spawn_agent now, once for each, also when they can only use general knowledge. '
@@ -1001,6 +1002,14 @@ def or_stopped(job, call):
 
 
 def run_screen(job, sid, goal, ticket):
+    """One screen task, and what the user added while it ran: text for the brain."""
+    before = len(job.said)
+    text, new = screen_task(job, sid, goal, ticket), job.said[before:]
+    if new: text += '\n\n[From the app: while this ran, the user also wrote the following, newest last. The screen agent got it. Where it contradicts the first message, the newest counts. Answer it too if the result above does not.]\n' + '\n'.join('- ' + t for t in new)
+    return text
+
+
+def screen_task(job, sid, goal, ticket):
     """The screen agent from start to end: text for the brain. It has only its own tools: no files, no web, no other models."""
     if isinstance(job, SubJob): raise CallError('sub-agents cannot use the screen', retry=False)
     refused = ('Not started: the user stopped screen control for this message.' if job.no_screen else
@@ -1192,7 +1201,8 @@ def execute(job):
     if heard is not None and state != 'failed': full, state, final = final if state == 'done' else '', 'done', heard or threads.UNHEARD
     if (state != 'done' or full is not None) and job.changed: final += '\n\nThese file changes were already made:\n' + '\n'.join('- ' + c for c in job.changed)
     ids = None
-    try: ids = job.ids = threads.add(job.text, final, state, {'files': job.shown} if job.shown else None, {'work': job.work(), **({'cut': True, 'full': full} if full is not None else {})})
+    asked = '\n\n'.join([job.text] + ['(Added while it worked) ' + t for t in job.said])
+    try: ids = job.ids = threads.add(asked, final, state, {'files': job.shown} if job.shown else None, {'work': job.work(), **({'cut': True, 'full': full} if full is not None else {})})
     except sqlite3.Error as e:
         log.error('exchange not saved: %s', e)
         final += '\n\n*This exchange could not be saved.*'
@@ -1303,6 +1313,30 @@ def api_screen_stop(_):
     return {'ok': True}
 
 
+def api_screen_say(b):
+    """A message to the screen task that is running. Says what became of it: stopped, paused, resumed or told."""
+    text = b.get('text')
+    if not isinstance(text, str) or not text.strip(): raise ValueError('Write a message first.')
+    if len(text) > 20000: raise ValueError('That message is too long (20,000 characters at most).')
+    did = tell_screen(text)
+    if not did: raise ValueError('The screen task has just ended. Send this again when the answer is there.')
+    return {'did': did}
+
+
+def tell_screen(text):
+    """'' when no screen task is running."""
+    did, job = screenctl.agent.tell(text), CURRENT[0]
+    if did and job: job.emit('said', text=text.strip())
+    if did != 'stop': return did
+    api_screen_stop({})
+    return 'stopped'
+
+
+def api_screen_resume(_):
+    if not screenctl.agent.resume(): raise ValueError('The screen task is not paused.')
+    return {'ok': True}
+
+
 class VoiceApp:
     """What the voice may use of this app. It has no other way in: it cannot call tools or approve anything."""
     start = staticmethod(lambda text: launch(text, voice=True))
@@ -1310,6 +1344,7 @@ class VoiceApp:
     count = staticmethod(lambda: LIMIT.count())
     slow_down = staticmethod(lambda: LIMIT.pause(10))
     stop = staticmethod(lambda job: job.stop())
+    tell = staticmethod(lambda text: tell_screen(text))
 
     @staticmethod
     def wait(cancel):
@@ -1453,7 +1488,7 @@ def api_clear(_):
 
 # ---------- local web server ----------
 POSTS = {'/api/run': start_job, '/api/stop': api_stop, '/api/key': api_key, '/api/settings': api_settings, '/api/web': api_web,
-         '/api/screen': api_screen, '/api/screen/stop': api_screen_stop,
+         '/api/screen': api_screen, '/api/screen/stop': api_screen_stop, '/api/screen/say': api_screen_say, '/api/screen/resume': api_screen_resume,
          '/api/voice': api_voice, '/api/voice/start': api_voice_start, '/api/voice/stop': api_voice_stop,
          '/api/check': api_check, '/api/note': api_note, '/api/clear': api_clear, '/api/files': api_files,
          '/api/approve': api_approve, '/api/undo': api_undo, '/api/pick': api_pick}

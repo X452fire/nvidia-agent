@@ -32,10 +32,11 @@ Off until you switch it on in Settings, under Screen control: *look* (pictures a
 
 - In Manual mode it asks before it sends, buys, deletes or installs something, and before clicks it cannot name. **In Auto mode it asks nothing**, so choose Manual if you want to check risky clicks.
 - In both modes it never types passwords or card details and cannot use terminals, Windows security prompts or this app itself.
-- Ctrl+Alt+Pause, Ctrl+Alt+Esc or the red Stop button ends it at once. Moving the mouse pauses it.
+- Ctrl+Alt+Pause, Ctrl+Alt+Esc or the red Stop button ends it at once. Your own mouse or keyboard pauses it; it goes on 3 seconds after you stop, or when you press Resume, with a fresh look at the screen.
+- Messages you send while it works go into the running task, and the newest one counts.
 - While it works, a white glow lies along the edges of the screen. It is not in your own screenshots. It can be switched off in Settings.
 - The window it works in, its texts and the titles of your other windows are sent to NVIDIA.
-- **It is new and makes mistakes.** So far it was tested on simulated windows and stand-ins, not with real clicks. Watch it, and keep important windows closed. Details: [docs/screen-control.md](docs/screen-control.md).
+- **It is new and makes mistakes.** The real mouse and keyboard were tested on one PC, in a test window and in Notepad, and with a real model only once. Watch it, and keep important windows closed. Details: [docs/screen-control.md](docs/screen-control.md).
 
 ## Voice
 Off until you switch it on in Settings, under Voice. Then a microphone button appears next to the message box.
@@ -70,4 +71,4 @@ bash tests/runall.sh
 They take about two minutes and leave their test files in `NvidiaAgentTest` in your user folder, which you can delete.
 
 ## Credits
-The topic threads and the Second Brain (`threads.py`, `brain.py`, `branches.py`) are adapted from Aldra. The way a voice conversation flows follows Aldra's.
+The topic threads and the Second Brain (`threads.py`, `brain.py`, `branches.py`) are adapted from Aldra. The way a voice conversation flows, and the way you can step in during screen control, follow Aldra's.
